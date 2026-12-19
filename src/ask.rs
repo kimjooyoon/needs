@@ -10,7 +10,7 @@ use crate::names::LEVELS;
 
 pub const TOOL: Tool<Document> = Tool {
     name: "needs",
-    statement: r#"KIND NAME by WHO [from|about NAME..] [has|wants|takes|gives THING..] [cost=N] [cost<=N] [liked=N] [level=LEVEL] ["TEXT"], or retract NAME by WHO"#,
+    statement: r#"KIND NAME by WHO [from|about NAME..] [has|wants|takes|gives THING..] [cost=N] [cost<=N] [liked=N] [every=DAYS] [level=LEVEL] ["TEXT"], or retract NAME by WHO"#,
     questions: &[
         Question {
             name: "solve",
@@ -89,25 +89,44 @@ fn solve(document: &Document, name: &str) -> Result<Value, String> {
 }
 
 fn order(document: &Document, name: &str) -> Result<Value, String> {
-    Ok(offers(document, name, |_, _, _| true)?.join("\n").into())
+    Ok(offers(document, name, &Held::default(), |_, _, _| true)?.join("\n").into())
 }
 
-/// The products that meet a need, as offers to their makers. `can` says of a product, its maker and its cost whether
+/// What was bought for a need already.
+#[derive(Default)]
+pub struct Held {
+    /// What it gives. Nobody buys that again, also if it can be had for less now, or if its maker sells it no more.
+    pub gives: Vec<String>,
+    /// What products take that aren't done yet.
+    pub takes: Vec<String>,
+    pub cost: u64,
+}
+
+/// The products that meet a need, as offers to their makers, but for what is held. `can` says of a product, its maker and its cost whether
 /// the maker can take the offer now; one who can't is passed over.
-pub fn offers(document: &Document, name: &str, can: impl Fn(&str, &str, u64) -> bool) -> Result<Vec<String>, String> {
+pub fn offers(
+    document: &Document,
+    name: &str,
+    held: &Held,
+    can: impl Fn(&str, &str, u64) -> bool,
+) -> Result<Vec<String>, String> {
     let (payer, budget, plan) = get(document, name, "need", |need| {
+        let mut need = need.clone();
+        need.has.extend(held.gives.iter().map(String::as_str));
+        need.wants.extend(held.takes.iter().map(String::as_str));
         let takes = |s: &Statement| {
             let cost = s.cost.unwrap_or(0);
             cost == 0 || s.by == need.by || can(s.name, s.by, cost)
         };
-        let plan = document.plan_with(need, takes).map_err(|lacking| {
-            let who = if document.plan(need).is_ok() { "nobody who could take an offer now" } else { "nobody" };
+        let plan = document.plan_with(&need, takes).map_err(|lacking| {
+            let who = if document.plan(&need).is_ok() { "nobody who could take an offer now" } else { "nobody" };
             format!("{who} makes {}", lacking.join(", "))
         })?;
         Ok::<_, String>((need.by.to_string(), need.budget, plan))
     })??;
-    if let Some(budget) = budget.filter(|budget| plan.cost > *budget) {
-        return Err(format!("this costs {}, and {payer} has {budget} for it", plan.cost));
+    let cost = held.cost + plan.cost;
+    if let Some(budget) = budget.filter(|budget| cost > *budget) {
+        return Err(format!("this costs {cost}, and {payer} has {budget} for it"));
     }
     let mut lines = vec![format!("# {name} of {payer}: {} products, cost {}", plan.steps.len(), plan.cost)];
     for step in &plan.steps {

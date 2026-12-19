@@ -2,7 +2,7 @@
 //!
 //! ```text
 //! KIND NAME by WHO [from NAME..] [about NAME..] [has THING..] [wants THING..]
-//!     [takes THING..] [gives THING..] [cost=N] [cost<=N] [liked=N] [level=LEVEL] ["TEXT"]
+//!     [takes THING..] [gives THING..] [cost=N] [cost<=N] [liked=N] [every=DAYS] [level=LEVEL] ["TEXT"]
 //! retract NAME by WHO ["TEXT"]
 //! ```
 //!
@@ -10,6 +10,8 @@
 //! speaks for a product by evidence about it that is at least `executed`, and against it by a
 //! complaint about it; their last word counts, and that of its maker doesn't.
 //! Nobody's needs are met by a product that they speak against themselves.
+//!
+//! A need with `every=N` comes back N days after it was met. This language knows no days: who buys counts them.
 //!
 //! A document only grows. A statement refers to earlier ones, and a wrong one is
 //! retracted by a later one.
@@ -38,6 +40,7 @@ pub struct Statement<'a> {
     pub cost: Option<u64>,
     pub budget: Option<u64>,
     pub liked: Option<u64>,
+    pub every: Option<u64>,
     pub level: usize,
     pub text: &'a str,
     pub retracted: bool,
@@ -499,6 +502,11 @@ fn parse_line(text: &str) -> Result<Option<Statement<'_>>, String> {
             statement.cost = Some(number(cost)?);
         } else if let Some(liked) = word.strip_prefix("liked=") {
             statement.liked = Some(number(liked)?);
+        } else if let Some(days) = word.strip_prefix("every=") {
+            if kind != "need" {
+                return Err("only a need has `every`".into());
+            }
+            statement.every = Some(number(days).ok().filter(|days| *days > 0).ok_or("`every` takes days, at least 1")?);
         } else if let Some(level) = word.strip_prefix("level=") {
             let found = LEVELS.iter().position(|known| *known == level);
             statement.level = found.ok_or(format!("no level {level}: use {}", LEVELS.join(", ")))?;
