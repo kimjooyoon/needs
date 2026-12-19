@@ -182,7 +182,15 @@ fn a_cheap_product_stops_no_order() {
         "product bad.one by mal gives x cost=1\nproduct lie by mal gives y\nproduct own by ann gives z\n".to_string();
     text += "product good by bob gives x cost=5\nproduct real by bob gives y cost=9\nneed n by ann wants x y z\n";
     let order = |more: &str| {
-        offers(&parse(&format!("{text}{more}")).unwrap(), "n", &Held::default(), &Known::default(), |_| true).unwrap()
+        offers(
+            &parse(&format!("{text}{more}")).unwrap(),
+            "n",
+            &Held::default(),
+            &Known::default(),
+            |_| true,
+            |_, _| true,
+        )
+        .unwrap()
     };
     let complaint = "add complaint n.lie by ann about lie";
     let said = order("");
@@ -592,22 +600,56 @@ retract old by joe
         let said = TOOL.ask(&mut store, question, argument).unwrap_or_else(|error| format!("error: {error}"));
         assert_eq!(said, wanted, "{question} {argument}");
     }
-    let error =
-        offers(&parse(text).unwrap(), "one", &Held::default(), &Known::default(), |product| product.by != "ann")
-            .unwrap_err();
+    let error = offers(
+        &parse(text).unwrap(),
+        "one",
+        &Held::default(),
+        &Known::default(),
+        |product| product.by != "ann",
+        |_, _| true,
+    )
+    .unwrap_err();
     assert_eq!(error, "nobody who could take an offer now makes y");
     let only_own = format!("{text}product mine by ann gives z cost=3\nneed z by ann wants z");
-    let said = offers(&parse(&only_own).unwrap(), "z", &Held::default(), &Known::default(), |_| false).unwrap();
+    let said =
+        offers(&parse(&only_own).unwrap(), "z", &Held::default(), &Known::default(), |_| false, |_, _| true).unwrap();
     assert_eq!(said[1], "# mine is ann's own", "nobody has to be able to take it");
     let lacking = |count: u64| {
         let text = format!("need n by ann wants {}", (0..count).map(|i| format!("t{i} ")).collect::<String>());
-        offers(&parse(&text).unwrap(), "n", &Held::default(), &Known::default(), |_| true).unwrap_err()
+        offers(&parse(&text).unwrap(), "n", &Held::default(), &Known::default(), |_| true, |_, _| true).unwrap_err()
     };
     assert!(lacking(20).ends_with("t19") && lacking(21).ends_with("t19 and more"));
     let held = Held { gives: vec!["x".into()], takes: vec!["u".into()], cost: 5 };
-    assert_eq!(offers(&parse(text).unwrap(), "one", &held, &Known::default(), |_| true).unwrap_err(), "nobody makes u");
+    assert_eq!(
+        offers(&parse(text).unwrap(), "one", &held, &Known::default(), |_| true, |_, _| true).unwrap_err(),
+        "nobody makes u"
+    );
     let held = Held { takes: Vec::new(), cost: 6, ..held };
-    let error = offers(&parse(text).unwrap(), "one", &held, &Known::default(), |_| true).unwrap_err();
+    let error = offers(&parse(text).unwrap(), "one", &held, &Known::default(), |_| true, |_, _| true).unwrap_err();
     assert_eq!(error, "this costs 9, and joe has 8 for it");
     std::fs::remove_file(&file).unwrap();
+}
+
+/// Whoever is heard for one thing that they said counts with the last one. With nobody left out, it is the rating.
+#[test]
+fn only_who_is_heard_counts() {
+    let text = "product p by mal gives x cost=3\nneed n by ann wants x liked=1\nneed m by ann wants x liked=2\n\
+                evidence paid1 by u1 about p level=purchased\nevidence a by u2 about p level=purchased\ncomplaint b by u3 about p\n\
+                evidence paid4 by u4 about p level=purchased\ncomplaint c by u4 about p\nretract c by u4\n";
+    let document = parse(text).unwrap();
+    let is_paid = |said: &crate::Statement| said.name.starts_with("paid");
+    assert_eq!(
+        (document.score("p", |_| true), document.score("p", is_paid), document.score("p", |_| false)),
+        (2, 2, 0)
+    );
+    let broken = parse(&format!("{text}complaint d by u1 about p\nretract paid4 by u4\n")).unwrap();
+    assert_eq!((broken.score("p", |_| true), broken.score("p", is_paid)), (-1, -1));
+    let buys = |need: &str, heard: bool| {
+        offers(&document, need, &Held::default(), &Known::default(), |_| true, |_, _| heard).is_ok()
+    };
+    assert_eq!([buys("n", true), buys("m", true), buys("n", false)], [true, true, false]);
+    let ask = |text: &str| {
+        TOOL.questions.iter().find(|q| q.name == "order").map(|q| (q.answer)(&parse(text).unwrap(), "n").is_ok())
+    };
+    assert_eq!((ask(text), ask(&text.replace("liked=1", "liked=3"))), (Some(true), Some(false)));
 }

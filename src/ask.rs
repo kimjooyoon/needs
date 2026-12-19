@@ -96,7 +96,7 @@ fn solve(document: &Document, name: &str) -> Result<Value, String> {
 }
 
 fn order(document: &Document, name: &str) -> Result<Value, String> {
-    Ok(offers(document, name, &Held::default(), &Known::default(), |_| true)?.join("\n").into())
+    Ok(offers(document, name, &Held::default(), &Known::default(), |_| true, |_, _| true)?.join("\n").into())
 }
 
 /// A name, and what to take instead if somebody else has it. Otherwise whoever is faster could keep others from speaking.
@@ -104,8 +104,8 @@ pub fn names(name: &str) -> impl Iterator<Item = String> {
     std::iter::once(name.to_string()).chain((1..).map(move |i| format!("{name}.{i}")))
 }
 
-/// Which products can be offered now, by their numbers.
-pub type Known = RefCell<HashMap<u32, bool>>;
+/// Which products can be offered now, by their numbers and by how liked they have to be.
+pub type Known = RefCell<HashMap<(u32, Option<u64>), bool>>;
 
 /// What was bought for a need already.
 #[derive(Default)]
@@ -119,25 +119,30 @@ pub struct Held {
 
 /// The products that meet a need, as offers to their makers, but for what is held. `can` says of a product whether its maker can take
 /// the offer now; one who can't is passed over. It is asked once for each, if `known` is the same for the needs of somebody.
+/// `counts` says of a product and of a statement about it whether whoever made that is heard.
 pub fn offers(
     document: &Document,
     name: &str,
     held: &Held,
     known: &Known,
     can: impl Fn(&Statement) -> bool,
+    counts: impl Fn(&Statement, &Statement) -> bool,
 ) -> Result<Vec<String>, String> {
     let (payer, budget, plan) = get(document, name, "need", |need| {
         let mut need = need.clone();
         need.has.extend(held.gives.iter().map(String::as_str));
         need.wants.extend(held.takes.iter().map(String::as_str));
+        let liked = need.liked.take();
         let takes = |s: &Statement| {
             // (`deals` takes what follows the last dot of an offer for the product)
             if s.name.contains('.') {
                 return false;
             }
-            s.cost.is_none_or(|cost| cost == 0) || s.by == need.by || can(s)
+            (s.cost.is_none_or(|cost| cost == 0) || s.by == need.by || can(s))
+                && liked.is_none_or(|least| document.score(s.name, |said| counts(s, said)) >= least as i64)
         };
-        let plan = document.plan_with(&need, known, takes).map_err(|lacking| {
+        let plan = document.plan_with(&need, known, liked, takes).map_err(|lacking| {
+            let need = Statement { liked, ..need.clone() };
             let who = if document.plan(&need).is_ok() { "nobody who could take an offer now" } else { "nobody" };
             let more = if lacking.len() > LACKING { " and more" } else { "" };
             format!("{who} makes {}{more}", lacking[..lacking.len().min(LACKING)].join(", "))

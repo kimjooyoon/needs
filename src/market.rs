@@ -116,6 +116,8 @@ struct Link {
 }
 
 const NONE: u32 = u32::MAX;
+/// Whoever says more than this about one product is heard only for the last of it.
+const LOOKED_AT: usize = 100;
 const RETRACTED: u32 = u32::MAX;
 
 #[derive(Debug, PartialEq)]
@@ -296,6 +298,20 @@ impl Market {
         good.sort();
         bad.sort();
         (good, bad)
+    }
+
+    /// How many more people speak for a product than against it, of those who said something of it that counts: what is
+    /// asked is where that statement starts. The last thing that they said then says whether they are for it.
+    pub fn score(&self, product: u64, counts: impl Fn(u64) -> bool) -> i64 {
+        let people = |at: u32| (at != NONE).then(|| self.people[at as usize]);
+        let first = people(self.products[self.product(product) as usize].people);
+        let all = std::iter::successors(first, |person| people(person.next));
+        let voices = |person: &Person| {
+            let voice = |at: u32| (at != NONE).then(|| self.voices[at as usize]);
+            std::iter::successors(voice(person.said), move |said| voice(said.before)).filter(|said| said.worth != 0)
+        };
+        let counted = all.filter(|person| voices(person).take(LOOKED_AT).any(|said| counts(said.at.into())));
+        counted.map(|person| i64::from(self.worth(person.said))).sum()
     }
 
     /// Is it sold, well enough liked, and not one that the buyer speaks against?

@@ -348,20 +348,32 @@ impl Document {
         self.get(product, |_, at| at).map(|at| self.market.rating(&self.text, at))
     }
 
+    /// How many more people speak for a product than against it, of those who said something of it that counts.
+    pub fn score(&self, product: &str, counts: impl Fn(&Statement) -> bool) -> i64 {
+        let counts =
+            |at| self.text.line(at).is_ok_and(|line| parse_line(&line).is_ok_and(|s| s.is_some_and(|s| counts(&s))));
+        self.get(product, |_, at| at).map_or(0, |at| self.market.score(at, counts))
+    }
+
     /// The products that meet a need, or else the things that nobody makes.
     pub fn plan(&self, need: &Statement) -> Result<Plan, Vec<String>> {
         self.market.plan(&self.text, need, |_| true)
     }
 
-    /// The same, with only some of the products. What is known of each is kept for the next needs of the same person.
+    /// The same, with only some of the products. What is known of each is kept for the next needs of the same person that
+    /// ask for as much praise.
     pub fn plan_with(
         &self,
         need: &Statement,
         known: &Known,
+        liked: Option<u64>,
         takes: impl Fn(&Statement) -> bool,
     ) -> Result<Plan, Vec<String>> {
         let takes = |product| {
-            *known.borrow_mut().entry(product).or_insert_with(|| self.product(product, &takes).unwrap_or(false))
+            *known
+                .borrow_mut()
+                .entry((product, liked))
+                .or_insert_with(|| self.product(product, &takes).unwrap_or(false))
         };
         self.market.plan(&self.text, need, takes)
     }
