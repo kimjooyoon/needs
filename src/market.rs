@@ -440,8 +440,13 @@ impl Market {
             let gives = self.links.slice(self.gives(product));
             queue.extend(gives.iter().map(|link| Reverse((cost, link.thing, Some(product)))));
         };
-        let sold = (0..self.sources.len()).map(|at| self.sources[at]).filter(|source| fits(*source));
-        sold.for_each(|source| offer(&mut queue, source, 0));
+        let useful = self.behind(goals);
+        let fits = |product: &u32| useful.as_ref().is_none_or(|useful| useful.contains(product)) && fits(*product);
+        let sources: Vec<u32> = match &useful {
+            Some(useful) => useful.iter().copied().filter(|product| self.takes(*product).is_empty()).collect(),
+            None => (0..self.sources.len()).map(|at| self.sources[at]).collect(),
+        };
+        sources.into_iter().filter(fits).for_each(|source| offer(&mut queue, source, 0));
         let mut open: HashSet<u32> = goals.iter().copied().collect();
         while !open.is_empty()
             && let Some(Reverse((cost, thing, giver))) = queue.pop()
@@ -451,7 +456,7 @@ impl Market {
             }
             best.insert(thing, (cost, giver));
             open.remove(&thing);
-            for taker in self.takers(thing).filter(|taker| fits(*taker)) {
+            for taker in self.takers(thing).filter(fits) {
                 let (count, paid) = found.entry(taker).or_default();
                 *count += 1;
                 *paid = paid.saturating_add(cost);
@@ -461,6 +466,25 @@ impl Market {
             }
         }
         best
+    }
+
+    /// All products that can be of use for these things, also through others, so that whoever buys looks only at these.
+    /// Nothing, if they are more than those to start from: then it is faster to look at all of those.
+    fn behind(&self, goals: &[u32]) -> Option<HashSet<u32>> {
+        let (mut products, mut things) = (HashSet::new(), HashSet::new());
+        let mut left = goals.to_vec();
+        while let Some(thing) = left.pop() {
+            if products.len() > self.sources.len() {
+                return None;
+            }
+            if things.insert(thing) {
+                let new = self.linked(self.ends[thing as usize].given).filter(|product| products.insert(*product));
+                new.for_each(|product| {
+                    left.extend(self.links.slice(self.takes(product)).iter().map(|link| link.thing))
+                });
+            }
+        }
+        Some(products)
     }
 
     /// The products behind `goals`, each after those that it builds on.
