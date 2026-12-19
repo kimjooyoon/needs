@@ -110,6 +110,7 @@ struct Product {
 #[repr(C)]
 struct Link {
     thing: u32,
+    product: u32,
     /// The link before this one by which a product takes, or gives, the same thing, or [`NONE`].
     next: u32,
 }
@@ -124,12 +125,73 @@ pub struct Plan {
     /// The numbers of the same products.
     pub products: Vec<u32>,
     pub cost: u64,
+    /// What the dearest of the wanted things costs by itself.
+    pub horizon: u64,
 }
 
 /// The cheapest way to each thing that was found: its cost, and the product that gives it, if any has to.
 type Best = HashMap<u32, (u64, Option<u32>)>;
 
+/// Finds out what can be had at all, whatever it costs. That needs no more than a look at some numbers.
+pub struct Walk<'a> {
+    market: &'a Market,
+    /// The number of this walk, which tells what was found in it from what was found before.
+    round: u32,
+    /// In which walk each thing was found last.
+    seen: Vec<u32>,
+    /// For each product, in which walk something that it takes was found last, and how many of those things.
+    found: Vec<[u32; 2]>,
+    things: Vec<u32>,
+}
+
+impl Walk<'_> {
+    /// What somebody who has some things lacks of what they want, or `None` if it takes a search to say that.
+    pub fn lacking(&mut self, has: &[u32], wants: &[u32], liked: Option<u64>) -> Option<Vec<u32>> {
+        let market = self.market;
+        self.round += 1;
+        self.things.clear();
+        let get = |things: &mut Vec<u32>, seen: &mut [u32], round: u32, thing: u32| {
+            if std::mem::replace(&mut seen[thing as usize], round) != round {
+                things.push(thing);
+            }
+        };
+        has.iter().for_each(|thing| get(&mut self.things, &mut self.seen, self.round, *thing));
+        let mut ready: Vec<u32> = (0..market.sources.len()).map(|at| market.sources[at]).collect();
+        loop {
+            for number in ready.drain(..) {
+                let product = market.products[number as usize];
+                if product.cost == RETRACTED || product.people == NONE && liked.is_some_and(|least| least > 0) {
+                    continue;
+                }
+                if product.people != NONE {
+                    return None; // It depends on who said what.
+                }
+                for link in market.links.slice(market.gives(number)) {
+                    get(&mut self.things, &mut self.seen, self.round, link.thing);
+                }
+            }
+            let Some(thing) = self.things.pop() else { break };
+            for taker in market.takers(thing) {
+                let [round, count] = &mut self.found[taker as usize];
+                *count = if *round == self.round { *count + 1 } else { 1 };
+                *round = self.round;
+                if *count as usize == market.takes(taker).len() {
+                    ready.push(taker);
+                }
+            }
+        }
+        let lacking: Vec<u32> =
+            wants.iter().filter(|thing| self.seen[**thing as usize] != self.round).copied().collect();
+        (!lacking.is_empty()).then_some(lacking)
+    }
+}
+
 impl Market {
+    pub fn walk(&self) -> Walk<'_> {
+        let (seen, found) = (vec![0; self.ends.len()], vec![[0; 2]; self.products.len()]);
+        Walk { market: self, round: 0, seen, found, things: Vec::new() }
+    }
+
     /// How many things there are.
     pub fn things(&self) -> usize {
         self.ends.len()
@@ -156,14 +218,14 @@ impl Market {
             let thing = self.number(word);
             if !self.links.slice(takes..self.links.len()).iter().any(|link| link.thing == thing) {
                 let next = std::mem::replace(&mut self.ends[thing as usize].taken, self.links.len() as u32);
-                self.links.push(Link { thing, next });
+                self.links.push(Link { thing, product: number, next });
             }
         }
         let gives = self.links.len();
         for word in &product.gives {
             let thing = self.number(word);
             let next = std::mem::replace(&mut self.ends[thing as usize].given, self.links.len() as u32);
-            self.links.push(Link { thing, next });
+            self.links.push(Link { thing, product: number, next });
         }
         if takes == gives {
             self.sources.push(number);
@@ -190,11 +252,7 @@ impl Market {
     pub fn judge(&mut self, text: &Text, product: u64, voice: &Voice, take_back: bool) {
         let product = self.product(product);
         let key = format!("{product} {}", voice.who);
-        let found = self.judges.find(&key, |person| {
-            let Person { product: judged, name, .. } = self.people[person as usize];
-            judged == product && text.word(name.into()).is_ok_and(|name| name == voice.who)
-        });
-        let person = found.unwrap_or_else(|| {
+        let person = self.find_person(text, product, voice.who, &key).unwrap_or_else(|| {
             let next = std::mem::replace(&mut self.products[product as usize].people, self.people.len() as u32);
             self.people.push(Person { product, name: voice.who_at, said: NONE, next });
             self.judges.push(&key)
@@ -248,10 +306,32 @@ impl Market {
         (good, bad)
     }
 
-    /// Is it sold, and well enough liked?
-    fn fits(&self, product: u32, liked: Option<u64>) -> bool {
-        let product = self.products[product as usize];
-        product.cost != RETRACTED && liked.is_none_or(|least| i64::from(product.score) >= least as i64)
+    /// Is it sold, well enough liked, and not one that the buyer speaks against?
+    fn fits(&self, text: &Text, number: u32, need: &Statement) -> bool {
+        let product = self.products[number as usize];
+        product.cost != RETRACTED
+            && need.liked.is_none_or(|least| i64::from(product.score) >= least as i64)
+            && (product.people == NONE || self.person(text, number, need.by).is_none_or(|said| self.worth(said) >= 0))
+    }
+
+    /// The last thing that somebody said of a product.
+    fn person(&self, text: &Text, product: u32, who: &str) -> Option<u32> {
+        self.find_person(text, product, who, &format!("{product} {who}")).map(|at| self.people[at as usize].said)
+    }
+
+    fn find_person(&self, text: &Text, product: u32, who: &str, key: &str) -> Option<u32> {
+        self.judges.find(key, |person| {
+            let Person { product: judged, name, .. } = self.people[person as usize];
+            judged == product && text.word(name.into()).is_ok_and(|name| name == who)
+        })
+    }
+
+    /// More than anything, if it is sold no more.
+    pub fn cost(&self, product: u32) -> u64 {
+        match self.products[product as usize].cost {
+            RETRACTED => u64::MAX,
+            cost => cost.into(),
+        }
     }
 
     /// The number of a thing, which may be new.
@@ -286,7 +366,7 @@ impl Market {
     fn linked(&self, last: u32) -> impl Iterator<Item = u32> {
         let link = |at: u32| (at != NONE).then_some(at);
         let links = std::iter::successors(link(last), move |at| link(self.links[*at as usize].next));
-        links.map(|at| self.products.partition_point(|product| product.takes <= at) as u32 - 1)
+        links.map(|at| self.links[at as usize].product)
     }
 
     /// The products that take a thing.
@@ -327,26 +407,29 @@ impl Market {
     /// The products that get someone who has `has` to all of `wants`, or else the
     /// things that nobody makes. A product that several steps build on is paid
     /// once, so the plan costs at most what the search added up, and may not be
-    /// the cheapest of all. With `liked`, it has only products that so many more people speak for than against.
-    pub fn plan(&self, text: &Text, has: &[&str], wants: &[&str], liked: Option<u64>) -> Result<Plan, Vec<String>> {
+    /// the cheapest of all.
+    pub fn plan(&self, text: &Text, need: &Statement) -> Result<Plan, Vec<String>> {
+        let Statement { has, wants, .. } = need;
         let wanted: Vec<&str> = wants.iter().filter(|thing| !has.contains(thing)).copied().collect();
         let made = |thing: &u32| self.ends[*thing as usize].given != NONE;
         let goals: Vec<Option<u32>> = wanted.iter().map(|thing| self.find(thing).filter(made)).collect();
         let known: Vec<u32> = goals.iter().flatten().copied().collect();
-        let best = self.reach(has.iter().filter_map(|thing| self.find(thing)), &known, liked);
+        let best = self
+            .reach(has.iter().filter_map(|thing| self.find(thing)), &known, |product| self.fits(text, product, need));
         let lacking = wanted.iter().zip(&goals).filter(|(_, goal)| goal.is_none_or(|goal| !best.contains_key(&goal)));
         let lacking: Vec<String> = lacking.map(|(thing, _)| thing.to_string()).collect();
         if !lacking.is_empty() {
             return Err(lacking);
         }
+        let horizon = known.iter().map(|goal| best[goal].0).max().unwrap_or(0);
         let order = self.order(&best, known);
         let cost = order.iter().map(|at| u64::from(self.products[*at as usize].cost)).sum();
         let name = |at: &u32| text.word(self.products[*at as usize].name.into()).unwrap_or_default();
-        Ok(Plan { steps: order.iter().map(name).collect(), products: order, cost })
+        Ok(Plan { steps: order.iter().map(name).collect(), products: order, cost, horizon })
     }
 
     /// Finds the cheapest way to each of `goals`, for someone who has these things.
-    fn reach(&self, has: impl Iterator<Item = u32>, goals: &[u32], liked: Option<u64>) -> Best {
+    fn reach(&self, has: impl Iterator<Item = u32>, goals: &[u32], fits: impl Fn(u32) -> bool) -> Best {
         let mut best = Best::new();
         // For each product, how many of the things that it takes were found, and what they cost.
         let mut found: HashMap<u32, (usize, u64)> = HashMap::new();
@@ -356,7 +439,7 @@ impl Market {
             let gives = self.links.slice(self.gives(product));
             queue.extend(gives.iter().map(|link| Reverse((cost, link.thing, Some(product)))));
         };
-        let sold = (0..self.sources.len()).map(|at| self.sources[at]).filter(|source| self.fits(*source, liked));
+        let sold = (0..self.sources.len()).map(|at| self.sources[at]).filter(|source| fits(*source));
         sold.for_each(|source| offer(&mut queue, source, 0));
         let mut open: HashSet<u32> = goals.iter().copied().collect();
         while !open.is_empty()
@@ -367,7 +450,7 @@ impl Market {
             }
             best.insert(thing, (cost, giver));
             open.remove(&thing);
-            for taker in self.takers(thing).filter(|taker| self.fits(*taker, liked)) {
+            for taker in self.takers(thing).filter(|taker| fits(*taker)) {
                 let (count, paid) = found.entry(taker).or_default();
                 *count += 1;
                 *paid = paid.saturating_add(cost);

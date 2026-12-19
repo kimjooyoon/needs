@@ -323,7 +323,10 @@ fn only_what_a_change_concerns_is_planned_again() {
                 8 if !products.is_empty() => {
                     let about = &products[dice.roll(products.len() as u64) as usize];
                     let kind = ["complaint", "evidence"][dice.roll(2) as usize];
-                    format!("{kind} n{i} by p{} about {about} level=executed", dice.roll(3))
+                    format!(
+                        "{kind} n{i} by {} about {about} level=executed",
+                        ["w", "p0", "p1", "p2"][dice.roll(4) as usize]
+                    )
                 }
                 _ if !names.is_empty() => {
                     let (name, by): &(String, &str) = &names[dice.roll(names.len() as u64) as usize];
@@ -433,4 +436,20 @@ fn a_diff_is_the_difference_of_two_documents() {
     }
     std::fs::remove_file(path).unwrap();
     assert!(met > 50 && lost > 10 && moved > 10, "{met} {lost} {moved}");
+}
+
+#[test]
+fn nobody_buys_again_what_they_complained_about() {
+    let text = "product bad by m gives x cost=1\nproduct good by g gives x cost=5\nneed n by ann wants x\nneed k by kim wants x\n";
+    let complaint = "complaint c by ann about bad \"It never came\"\n";
+    let steps = |text: &str, need: &str| {
+        let document = parse(text).unwrap();
+        document.get(need, |need, _| document.plan(need).unwrap().steps).unwrap()
+    };
+    assert_eq!(steps(text, "n"), ["bad"]);
+    let text = format!("{text}{complaint}");
+    assert_eq!(steps(&text, "n"), ["good"]);
+    assert_eq!(steps(&text, "k"), ["bad"], "what others say counts only for those who ask for it");
+    assert_eq!(steps(&format!("{text}retract c by ann\n"), "n"), ["bad"]);
+    assert_eq!(steps(&format!("{text}evidence e by ann about bad level=purchased\n"), "n"), ["bad"], "the last word");
 }

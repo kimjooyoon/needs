@@ -9,6 +9,7 @@
 //! A need with `liked=N` takes only products that N more people speak for than against. A person
 //! speaks for a product by evidence about it that is at least `executed`, and against it by a
 //! complaint about it; their last word counts, and that of its maker doesn't.
+//! Nobody's needs are met by a product that they speak against themselves.
 //!
 //! A document only grows. A statement refers to earlier ones, and a wrong one is
 //! retracted by a later one.
@@ -166,18 +167,33 @@ impl Document {
         })
     }
 
-    /// Plans for these needs, side by side, but for the retracted ones.
-    fn plans<T: Send>(
-        &self,
-        needs: &[usize],
-        look: impl Fn(usize, &Statement, Result<Plan, Vec<String>>) -> Option<T> + Sync,
-    ) -> Vec<T> {
-        let work = |needs: &[usize]| -> Vec<T> {
-            let plan = |need: &usize| {
-                let plan = |s: &Statement, _| if s.retracted { None } else { look(*need, s, self.plan(s)) };
-                self.show(self.demand.number(*need), plan)?
+    /// Plans these needs, side by side. Gives those for which something else comes out than is known.
+    fn outcomes(&self, needs: &[usize]) -> Vec<(usize, Outcome, u64)> {
+        let plan = |need: usize, s: &Statement| {
+            let plan = self.plan(s);
+            let horizon = plan.as_ref().map_or(u64::MAX, |plan| plan.horizon);
+            let outcome = match plan {
+                Err(lacking) => Outcome::Lacks(lacking.iter().filter_map(|thing| self.market.find(thing)).collect()),
+                Ok(plan) if s.budget.is_some_and(|budget| plan.cost > budget) => Outcome::TooDear(plan.products),
+                Ok(plan) => Outcome::Solved(plan.products),
             };
-            needs.iter().filter_map(plan).collect()
+            (need, outcome, horizon)
+        };
+        let work = |needs: &[usize]| -> Vec<_> {
+            let mut walk = self.market.walk();
+            let outcome = |need: &usize| {
+                let number = self.demand.number(*need);
+                if self.retracted[number as usize] != 0 {
+                    return None;
+                }
+                let (has, wants, liked) = self.demand.need(*need);
+                match walk.lacking(has, wants, liked) {
+                    Some(lacking) if self.demand.lacks(*need, &lacking) => None,
+                    Some(lacking) => Some((*need, Outcome::Lacks(lacking), u64::MAX)),
+                    None => self.show(number, |s, _| plan(*need, s)),
+                }
+            };
+            needs.iter().filter_map(outcome).collect()
         };
         let workers = thread::available_parallelism().map_or(1, |n| n.get());
         if needs.len() < 64 {
@@ -194,19 +210,12 @@ impl Document {
     fn settle(&mut self, for_diff: bool) -> usize {
         let changed = self.demand.changed();
         let reach = (!changed.is_empty()).then(|| self.market.reach_of(&changed));
-        let open = self.demand.open(reach.as_ref());
+        let open = self.demand.open(reach.as_ref(), |product| self.market.cost(product));
+        let outcomes = self.outcomes(&open);
         if for_diff {
-            self.before = open.iter().map(|need| (*need, self.demand.known(*need))).collect();
+            self.before = outcomes.iter().map(|(need, ..)| (*need, self.demand.known(*need))).collect();
         }
-        let outcomes = self.plans(&open, |need, s, plan| {
-            let outcome = match plan {
-                Err(lacking) => Outcome::Lacks(lacking.iter().filter_map(|thing| self.market.find(thing)).collect()),
-                Ok(plan) if s.budget.is_some_and(|budget| plan.cost > budget) => Outcome::TooDear(plan.products),
-                Ok(plan) => Outcome::Solved(plan.products),
-            };
-            Some((need, outcome))
-        });
-        if !open.is_empty() || !changed.is_empty() {
+        if !outcomes.is_empty() || !changed.is_empty() {
             self.demand.settle(outcomes);
         }
         open.len()
@@ -243,8 +252,11 @@ impl Document {
             }
         }
         let dear: Vec<usize> = needs().filter(|need| self.demand.is_too_dear(*need)).collect();
-        let too_dear = self
-            .plans(&dear[..dear.len().min(shown)], |_, s, plan| Some((s.name.to_string(), plan.ok()?.cost, s.budget?)));
+        let show = |need: &usize| {
+            let cost = self.demand.buys(*need).map(|product| self.cost(product)).sum();
+            self.show(self.demand.number(*need), |s, _| Some((s.name.to_string(), cost, s.budget?)))?
+        };
+        let too_dear = dear.iter().take(shown).filter_map(show).collect();
         Gaps { missing_count, missing, too_dear_count: dear.len(), too_dear }
     }
 
@@ -317,7 +329,7 @@ impl Document {
         for name in &statement.about {
             let judged = |target: &Statement, line| (target.kind == "product" && target.by != statement.by, line);
             if let Some((true, product)) = self.get(name, judged) {
-                self.demand.change(self.market.product(product));
+                self.demand.judged(self.market.product(product), who);
                 self.market.judge(&self.text, product, &Voice { who, who_at, at, good }, take_back);
             }
         }
@@ -330,7 +342,7 @@ impl Document {
 
     /// The products that meet a need, or else the things that nobody makes.
     pub fn plan(&self, need: &Statement) -> Result<Plan, Vec<String>> {
-        self.market.plan(&self.text, &need.has, &need.wants, need.liked)
+        self.market.plan(&self.text, need)
     }
 
     /// What a line says, if it can be the next one.
@@ -415,7 +427,7 @@ impl lines::Document for Document {
                 if target.kind == "product" {
                     let at = self.starts[number as usize].into();
                     self.market.retract(at);
-                    self.demand.change(self.market.product(at));
+                    self.demand.retracted(self.market.product(at));
                 }
                 self.judge(&target, &target_line, self.starts[number as usize], true);
             }
@@ -424,7 +436,7 @@ impl lines::Document for Document {
         self.judge(&statement, line, at as u32, false);
         if statement.kind == "product" {
             let product = self.market.add(at, line, &statement);
-            self.demand.change(product);
+            self.demand.added(product);
         }
         let number = self.starts.len() as u32;
         for target in statement.about.iter().filter_map(|name| self.number(name)).collect::<BTreeSet<_>>() {
@@ -434,7 +446,7 @@ impl lines::Document for Document {
         if statement.kind == "need" {
             let mut numbers = |things: &[&str]| -> Vec<u32> { things.iter().map(|s| self.market.number(s)).collect() };
             let (has, wants) = (numbers(&statement.has), numbers(&statement.wants));
-            self.demand.add(number, statement.by, &has, &wants);
+            self.demand.add(number, statement.by, statement.liked, &has, &wants);
         }
         self.counts[rank(statement.kind)] += 1;
         self.last_about.push(0);

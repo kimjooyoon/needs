@@ -16,9 +16,23 @@ pub struct Demand {
     things: Array<u32>,
     /// What the plans buy and what the needs lack, as chains.
     links: Array<Link>,
-    /// The products that were added, retracted or judged since the last time.
-    changed: Array<u32>,
+    /// What became of products since the last time.
+    changed: Array<Change>,
 }
+
+#[derive(Clone, Copy, Pod, Zeroable)]
+#[repr(C)]
+struct Change {
+    product: u32,
+    /// [`ADDED`], [`RETRACTED`] or [`JUDGED`].
+    what: u32,
+    /// A hash of who judged it.
+    who: u32,
+}
+
+const ADDED: u32 = 0;
+const RETRACTED: u32 = 1;
+const JUDGED: u32 = 2;
 
 #[derive(Clone, Copy, Pod, Zeroable)]
 #[repr(C)]
@@ -33,6 +47,10 @@ struct Need {
     buys: u32,
     /// A hash of who needs it.
     by: u32,
+    /// How many have to like a product, and one more, or 0 if nobody has to.
+    liked: u32,
+    /// What the dearest of the things cost that it wants. A product that costs more changes nothing for it.
+    horizon: u32,
 }
 
 const UNKNOWN: u32 = u32::MAX;
@@ -65,7 +83,7 @@ impl Demand {
         vec![&mut self.needs, &mut self.things, &mut self.links, &mut self.changed]
     }
 
-    pub fn add(&mut self, number: u32, by: &str, has: &[u32], wants: &[u32]) {
+    pub fn add(&mut self, number: u32, by: &str, liked: Option<u64>, has: &[u32], wants: &[u32]) {
         let at = self.things.len() as u32;
         self.things.extend(has);
         self.things.extend(wants);
@@ -76,6 +94,8 @@ impl Demand {
             wants: at + has.len() as u32,
             outcome: UNKNOWN,
             buys: SOLVED,
+            liked: liked.map_or(0, |least| least.min(u32::MAX.into()) as u32).saturating_add(liked.is_some().into()),
+            horizon: u32::MAX,
         });
     }
 
@@ -90,12 +110,20 @@ impl Demand {
         self.needs[need].outcome == SOLVED
     }
 
-    pub fn change(&mut self, product: u32) {
-        self.changed.push(product);
+    pub fn added(&mut self, product: u32) {
+        self.changed.push(Change { product, what: ADDED, who: 0 });
+    }
+
+    pub fn retracted(&mut self, product: u32) {
+        self.changed.push(Change { product, what: RETRACTED, who: 0 });
+    }
+
+    pub fn judged(&mut self, product: u32, who: &str) {
+        self.changed.push(Change { product, what: JUDGED, who: hash(who) });
     }
 
     pub fn changed(&self) -> Vec<u32> {
-        (0..self.changed.len()).map(|at| self.changed[at]).collect()
+        (0..self.changed.len()).map(|at| self.changed[at].product).collect()
     }
 
     pub fn len(&self) -> usize {
@@ -107,11 +135,28 @@ impl Demand {
         self.needs[need].number
     }
 
-    fn concerns(&self, need: usize, reach: &Reach) -> bool {
-        let Need { has, wants, .. } = self.needs[need];
-        let end = self.needs_end(need);
+    /// What a need has and wants, and how many have to like the products for it.
+    pub fn need(&self, need: usize) -> (&[u32], &[u32], Option<u64>) {
+        let Need { has, wants, liked, .. } = self.needs[need];
         let things = |range: Range<u32>| self.things.slice(range.start as usize..range.end as usize);
-        reach.concerns(things(has..wants), things(wants..end))
+        (things(has..wants), things(wants..self.needs_end(need)), liked.checked_sub(1).map(u64::from))
+    }
+
+    fn concerns(&self, need: usize, reach: &Reach) -> bool {
+        let (has, wants, _) = self.need(need);
+        reach.concerns(has, wants)
+    }
+
+    /// Can one of the changes have another outcome for this need, if it reaches it? If a change can't, the search finds
+    /// the same ways as before, so the next change can be judged by what was known before all of them.
+    fn matters(&self, need: usize, cost: &impl Fn(u32) -> u64) -> bool {
+        let Need { by, liked, horizon, outcome, .. } = self.needs[need];
+        let lacks = outcome < TOO_DEAR;
+        (0..self.changed.len()).map(|at| self.changed[at]).any(|Change { product, what, who }| match what {
+            JUDGED => liked > 0 || who == by,
+            RETRACTED => lacks || self.buys(need).any(|bought| bought == product),
+            _ => lacks || cost(product) <= horizon.into() || horizon == u32::MAX,
+        })
     }
 
     fn needs_end(&self, need: usize) -> u32 {
@@ -119,9 +164,10 @@ impl Demand {
     }
 
     /// The needs whose outcome isn't known, or may be another since the last time.
-    pub fn open(&self, reach: Option<&Reach>) -> Vec<usize> {
+    pub fn open(&self, reach: Option<&Reach>, cost: impl Fn(u32) -> u64) -> Vec<usize> {
         let is_open = |need: &usize| {
-            self.needs[*need].outcome == UNKNOWN || reach.is_some_and(|reach| self.concerns(*need, reach))
+            self.needs[*need].outcome == UNKNOWN
+                || reach.is_some_and(|reach| self.concerns(*need, reach) && self.matters(*need, &cost))
         };
         (0..self.needs.len()).filter(is_open).collect()
     }
@@ -148,8 +194,11 @@ impl Demand {
     }
 
     /// Keeps what came out for all that were open.
-    pub fn settle(&mut self, outcomes: impl IntoIterator<Item = (usize, Outcome)>) {
-        outcomes.into_iter().for_each(|(need, outcome)| self.keep(need, outcome));
+    pub fn settle(&mut self, outcomes: impl IntoIterator<Item = (usize, Outcome, u64)>) {
+        for (need, outcome, horizon) in outcomes {
+            self.keep(need, outcome);
+            self.needs[need].horizon = horizon.min(u32::MAX.into()) as u32;
+        }
         self.changed = Array::default();
         // What earlier outcomes left is dropped when it is most of the list.
         let used = |need: usize| self.lacking(need).count() + self.buys(need).count();
@@ -183,6 +232,11 @@ impl Demand {
     /// The things that a need lacks, without those that cost too much.
     pub fn lacking(&self, need: usize) -> impl Iterator<Item = u32> {
         self.follow(self.needs[need].outcome)
+    }
+
+    /// Is it known that a need lacks just these?
+    pub fn lacks(&self, need: usize, things: &[u32]) -> bool {
+        self.needs[need].outcome < TOO_DEAR && self.lacking(need).eq(things.iter().copied())
     }
 
     pub fn is_too_dear(&self, need: usize) -> bool {
