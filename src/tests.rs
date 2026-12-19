@@ -83,6 +83,15 @@ fn slow_costs(products: &[Product], has: &[String]) -> HashMap<String, u64> {
     }
 }
 
+/// What the program says; and `order`, what could be bought if everybody could take an offer and were heard.
+fn ask(store: &mut Store<Document>, question: &str, argument: &str) -> Result<String, String> {
+    if question != "order" {
+        return TOOL.ask(store, question, argument);
+    }
+    let lines = offers(store.read()?, argument, &Held::default(), &Known::default(), |_| true, |_, _| Some(true))?;
+    Ok(lines.join("\n"))
+}
+
 #[test]
 fn plans_work_and_agree_with_a_slow_search() {
     let [solved] = rounds(20_000, |_, dice| {
@@ -145,13 +154,6 @@ fn wrong_statements_are_refused() {
         assert!(parse(&format!("{start}{line}")).is_err(), "{line}");
     }
     assert!(parse(&format!("{start}\n# a comment\nretract n by ann \"changed my mind\"")).is_ok());
-}
-
-#[test]
-fn a_dearer_rival_helps_nobody() {
-    let mut store = Store::new("examples/report.needs");
-    let mut helped = |name: &str| TOOL.ask(&mut store, "uses", name).unwrap().matches("weekly-report").count();
-    assert_eq!((helped("cheap-ocr"), helped("pdf-reader")), (1, 0));
 }
 
 /// One who writes the same thing often, or many needs, isn't more demand than others.
@@ -230,8 +232,8 @@ fn a_snapshot_forgets_nothing() {
         let (mut kept, mut fresh) = (cached(), open());
         assert_eq!(TOOL.ask(&mut kept, "gaps", ""), TOOL.ask(&mut fresh, "gaps", ""));
         for at in (0..10_200).step_by(97) {
-            for question in ["order", "uses", "why"] {
-                let [kept, fresh] = [&mut kept, &mut fresh].map(|store| TOOL.ask(store, question, &format!("n{at}")));
+            for question in ["order", "why"] {
+                let [kept, fresh] = [&mut kept, &mut fresh].map(|store| ask(store, question, &format!("n{at}")));
                 assert_eq!(kept, fresh, "{question} n{at}");
             }
         }
@@ -242,7 +244,7 @@ fn a_snapshot_forgets_nothing() {
 #[test]
 fn an_order_is_what_was_planned() {
     let mut store = Store::<Document>::new("examples/report.needs");
-    let order = TOOL.ask(&mut store, "order", "weekly-report").unwrap();
+    let order = ask(&mut store, "order", "weekly-report").unwrap();
     let offers: Vec<&str> = order.lines().filter(|line| !line.starts_with('#')).collect();
     assert_eq!(
         offers,
@@ -252,7 +254,7 @@ fn an_order_is_what_was_planned() {
             "offer weekly-report.writer scout 5 chan",
         ]
     );
-    assert!(TOOL.ask(&mut store, "order", "writer").is_err());
+    assert!(ask(&mut store, "order", "writer").is_err());
 }
 
 #[test]
@@ -280,7 +282,7 @@ fn nobody_speaks_for_another() {
     eve.add("product p by eve gives pdf cost=1").unwrap();
     // The answers don't show signatures.
     assert!(TOOL.ask(&mut store, "why", "report").unwrap().contains(r#"text "Every week""#));
-    assert!(TOOL.ask(&mut store, "order", "report").unwrap().contains("offer report.p "));
+    assert!(ask(&mut store, "order", "report").unwrap().contains("offer report.p "));
     std::fs::remove_file(&file).unwrap();
     _ = [ours, theirs].map(|folder| std::fs::remove_dir_all(folder).unwrap());
 }
@@ -422,22 +424,6 @@ fn only_what_a_change_concerns_is_planned_again() {
                 assert_eq!(gaps(&document), gaps(&fresh), "round {round}\n{text}");
             }
         }
-        document.prepare("uses").unwrap();
-        for product in &products {
-            let users = needs.iter().filter(|need| {
-                let used = document.get(need, |s, _| {
-                    // (how liked it is counts only when it is bought)
-                    let s = Statement { liked: None, ..s.clone() };
-                    !s.retracted && document.plan(&s).is_ok_and(|plan| plan.steps.contains(product))
-                });
-                used.unwrap()
-            });
-            assert_eq!(
-                document.uses(product, usize::MAX).1.iter().collect::<Vec<_>>(),
-                users.collect::<Vec<_>>(),
-                "{product}\n{text}"
-            );
-        }
         []
     });
 }
@@ -558,8 +544,6 @@ retract old by joe
             "",
             "missing [needs nobody_makes people: [three] v 1; [three] u 1], missing_count 2, too_dear [(budget 7, cost 8, need two)], too_dear_count 1",
         ),
-        ("uses", "a", "helps [one two four], helps_count 3, product a"),
-        ("uses", "one", "error: one is a need, not a product"),
         (
             "why",
             "h",
@@ -583,7 +567,7 @@ retract old by joe
         ("order", "two", "error: this costs 8, and joe has 7 for it"),
         ("order", "three", "error: nobody makes v, u"),
     ] {
-        let said = TOOL.ask(&mut store, question, argument).unwrap_or_else(|error| format!("error: {error}"));
+        let said = ask(&mut store, question, argument).unwrap_or_else(|error| format!("error: {error}"));
         assert_eq!(said, wanted, "{question} {argument}");
     }
     let error = offers(
@@ -646,7 +630,7 @@ fn only_who_is_heard_counts() {
     );
     std::fs::write(&file, text).unwrap();
     let mut store = lines::Store::<Document>::with_keys(file.to_str().unwrap(), "nowhere".into());
-    assert!(TOOL.ask(&mut store, "order", "n").unwrap().ends_with("offer n.p ann 3 mal"), "here everybody is heard");
+    assert!(ask(&mut store, "order", "n").unwrap().ends_with("offer n.p ann 3 mal"), "here everybody is heard");
     std::fs::remove_file(&file).unwrap();
     // Who is heard only against it adds nothing with praise, and takes one away with a complaint.
     let document = parse(&format!("{said}need n by ann wants x liked=0\n")).unwrap();

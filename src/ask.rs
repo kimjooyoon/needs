@@ -15,12 +15,6 @@ pub const TOOL: Tool<Document> = Tool {
         r#"KIND NAME by WHO [from|about NAME..] [has|wants|takes|gives THING..] [cost=N] [cost<=N] [liked=N] [every=DAYS] [level=LEVEL] ["TEXT"], or retract NAME by WHO; KIND is product (what somebody sells, also a service), need, complaint, evidence, context and others"#.into()
     },
     questions: &[
-        Question::new(
-            "order",
-            "need",
-            "the cheapest products that meet a need, with their cost, as offers to their makers: statements to `add` to a document of `deals`",
-            order,
-        ),
         Question::new("gaps", "", "what no product can make, however liked, by how many people wait for it", gaps),
         Question::new(
             "diff",
@@ -28,7 +22,6 @@ pub const TOOL: Tool<Document> = Tool {
             "what these statements would change for the needs, however liked products have to be; nothing is added",
             diff,
         ),
-        Question::new("uses", "product", "the needs whose plan has this product, however liked it has to be", uses),
         Question::new("why", "name", "a statement, what it comes from, and what is said about it", why),
         Question::new("find", "words", "the statements that hold all of these words", find),
     ],
@@ -49,10 +42,6 @@ fn get<T>(document: &Document, name: &str, kind: &str, look: impl FnOnce(&Statem
         if found.retracted { Err(format!("{name} is retracted")) } else { Ok(look(found)) }
     });
     found.ok_or(format!("nothing is called {name}; try `find`"))?
-}
-
-fn order(document: &Document, name: &str) -> Result<Value, String> {
-    Ok(offers(document, name, &Held::default(), &Known::default(), |_| true, |_, _| Some(true))?.join("\n").into())
 }
 
 /// A name, and what to take instead if somebody else has it. Otherwise whoever is faster could keep others from speaking.
@@ -185,12 +174,6 @@ fn diff(document: &Document, _: &str) -> Result<Value, String> {
     let some = answer.as_object().into_iter().flatten().filter(|(_, part)| part["count"] != 0 && **part != 0);
     let some: Vec<(String, Value)> = some.map(|(name, part)| (name.clone(), part.clone())).collect();
     Ok(if some.is_empty() { "nothing changes for the needs".into() } else { Value::Object(some.into_iter().collect()) })
-}
-
-fn uses(document: &Document, name: &str) -> Result<Value, String> {
-    get(document, name, "product", |_| ())?;
-    let (count, helped) = document.uses(name, SHOWN);
-    Ok(json!({"product": name, "helps_count": count, "helps": helped}))
 }
 
 fn show(statement: &Statement) -> Value {

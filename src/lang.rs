@@ -307,19 +307,6 @@ impl Document {
         self.demand.of(who).filter(wanted).filter_map(name).take(most)
     }
 
-    /// The needs whose plan had this product when they were last settled: how many, and the first ones.
-    pub fn uses(&self, product: &str, shown: usize) -> (usize, Vec<String>) {
-        let Some(at) = self.get(product, |_, at| at) else { return (0, Vec::new()) };
-        let product = self.market.product(at);
-        let buys = |need: &usize| {
-            let is_there = self.retracted[self.demand.number(*need) as usize] == 0;
-            is_there && self.demand.buys(*need).any(|bought| bought == product)
-        };
-        let needs: Vec<usize> = (0..self.demand.len()).filter(buys).collect();
-        let name = |need: &usize| self.show(self.demand.number(*need), |s, _| s.name.to_string());
-        (needs.len(), needs.iter().take(shown).filter_map(name).collect())
-    }
-
     /// Takes in, or takes back, what a statement says of products.
     fn judge(&mut self, statement: &Statement, line: &str, at: u32, take_back: bool) {
         let good = match statement.kind {
@@ -430,7 +417,7 @@ impl lines::Document for Document {
     }
 
     fn prepare(&mut self, question: &str) -> Result<usize, String> {
-        Ok(if matches!(question, "gaps" | "uses" | "diff") { self.settle(question == "diff") } else { 0 })
+        Ok(if matches!(question, "gaps" | "diff") { self.settle(question == "diff") } else { 0 })
     }
 
     fn supposes(question: &str) -> bool {

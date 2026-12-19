@@ -11,7 +11,7 @@ product mail-export by acme takes email gives pdf cost=2
 product writer by chan takes pdf gives report cost=5
 ```
 
-`needs` lists the questions, `needs FILE order weekly-report` answers one, and `needs FILE batch -` many. `diff STATEMENTS` says what a product, a price or a retraction would change for all needs, and adds nothing. `order` gives statements for [deals](https://github.com/kimjooyoon/deals), and `records` there gives evidence for `liked=N`: the people for a product less those against it. What a buyer complains about isn't bought for them again. A need with `every=7` comes back 7 days after it was bought; whoever buys counts the days.
+`needs` lists the questions, `needs FILE why weekly-report` answers one, and `needs FILE batch -` many. `diff STATEMENTS` says what a product, a price or a retraction would change for all needs, and adds nothing. The market [wtn](https://github.com/kimjooyoon/wtn) buys with them what a need wants, from [deals](https://github.com/kimjooyoon/deals), and writes down what came of it as evidence for `liked=N`: the people for a product less those against it. What a buyer complains about isn't bought for them again. A need with `every=7` comes back 7 days after it was bought; whoever buys counts the days.
 
 - Proved: history is kept ([`history_is_kept`](spec/antt/src/Graph.antt)); a complaint is no evidence ([`complaint_is_not_evidence`](spec/antt/src/Language.antt)).
 - Tested against a simple search on random markets, not proved: the answers, and each `diff` against two documents, with the statements and without.
