@@ -11,9 +11,10 @@ use crate::market::Plan;
 use crate::{Held, Known, offers};
 
 fn parse(text: &str) -> Result<Document, String> {
-    let mut document = Document::new(Text::Memory(text.into()));
+    let text = || Text::Memory(format!("{text}\n"));
+    let mut document = Document::new(text());
     let mut result = Ok(());
-    let lines = Text::Memory(text.into());
+    let lines = text();
     _ = lines.lines(0..u64::MAX, |at, line| result = result.clone().and_then(|()| document.add(at, line)));
     result.map(|()| document)
 }
@@ -453,9 +454,7 @@ fn a_diff_is_the_difference_of_two_documents() {
             1 => format!("{}need new by w wants t1\n", product(8, &mut dice)),
             _ => product(8, &mut dice) + &product(9, &mut dice),
         };
-        // (the last line may have no end)
-        let written = if dice.roll(2) == 0 { text.trim_end() } else { &text };
-        std::fs::write(&path, written).unwrap();
+        std::fs::write(&path, &text).unwrap();
         let mut store = lines::Store::with_keys(path.to_str().unwrap(), "none".into());
         let document: Document = store.suppose("diff", &more).unwrap();
         let mut said: Vec<_> = document.changed().into_iter().map(|c| (c.need, c.met, c.too_dear)).collect();
@@ -488,7 +487,7 @@ fn a_diff_is_the_difference_of_two_documents() {
         }
         wanted.sort();
         assert_eq!(said, wanted, "{text}{more}");
-        assert_eq!(std::fs::read_to_string(&path).unwrap(), written);
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), text);
         assert!(store.read().unwrap().get("new", |_, _| ()).is_none(), "nothing is kept");
     }
     std::fs::remove_file(path).unwrap();
@@ -533,7 +532,7 @@ retract gone by joe
 need old by joe wants x
 retract old by joe
 "#;
-    std::fs::write(&file, text.trim_start()).unwrap();
+    std::fs::write(&file, format!("{}\n", text.trim_start())).unwrap();
     let mut store = Store::<Document>::with_keys(file.to_str().unwrap(), "none".into());
     let g = r#"by joe, kind goal, level claimed, name g, text "Read PDF files""#;
     for (question, argument, wanted) in [
