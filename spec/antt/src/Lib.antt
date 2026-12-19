@@ -24,12 +24,19 @@ pub mod Graph
 -- | `order NEED` | 같은 조합을 [deals](https://github.com/kimjooyoon/deals) 문서에 바로 넣을 수 있는 보상 제안으로 |
 -- | `gaps` | 아무도 만들지 못하는 것과, 그것을 기다리는 수요 |
 -- | `uses PRODUCT` | 이 상품이 해결에 쓰이는 수요 |
+-- | `rating PRODUCT` | 이 상품을 추천한 사람과 반대한 사람 |
 -- | `why NAME` | 근거가 된 문장과, 그에 대한 증거 |
 -- | `find WORDS`, `count` | 검색과 집계 |
 --
 -- ```sh
 -- cargo run --release -- examples/report.needs solve weekly-report
 -- ```
+--
+-- ## 평판
+--
+-- 수요에 `liked=2`를 적으면, 추천이 반대보다 두 명 이상 많은 상품만 고릅니다. `executed` 이상의 증거는 추천이고, 상품에 대한 불평은 반대입니다. 한 사람의 마지막 말만 세고, 만든 사람의 말은 세지 않습니다. [deals](https://github.com/kimjooyoon/deals)의 `records` 질문이 구매자의 거래 기록을 이런 문장으로 바꿔 줍니다.
+--
+-- 한 사람이 이름을 여러 개 쓰면 평판을 꾸밀 수 있습니다. 키를 추가하는 관리자가 막아야 합니다.
 --
 -- ## 에이전트에 연결하기
 --

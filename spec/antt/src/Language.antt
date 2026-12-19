@@ -42,6 +42,10 @@ rank confirmed = 3
 rank executed = 4
 rank purchased = 5
 
+-- From this rank on, a statement counts as evidence.
+abbrev pub evidence_rank : ℕ
+evidence_rank = 4
+
 -- Every statement carries its level, so a guess can be written down
 -- but can't pass for evidence.
 pub record Statement : Type 0 where
@@ -50,7 +54,7 @@ pub record Statement : Type 0 where
   pub level : Level
 
 abbrev pub is_evidence : Statement → Bool
-is_evidence s = leb 4 (rank s.level)
+is_evidence s = leb evidence_rank (rank s.level)
 
 -- A complaint needs no goal, solution or proof to be well formed.
 unfoldable pub complain : ℕ → Statement

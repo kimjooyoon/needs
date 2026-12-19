@@ -2,9 +2,13 @@
 //!
 //! ```text
 //! KIND NAME by WHO [from NAME..] [about NAME..] [has THING..] [wants THING..]
-//!     [takes THING..] [gives THING..] [cost=N] [cost<=N] [level=LEVEL] ["TEXT"]
+//!     [takes THING..] [gives THING..] [cost=N] [cost<=N] [liked=N] [level=LEVEL] ["TEXT"]
 //! retract NAME by WHO ["TEXT"]
 //! ```
+//!
+//! A need with `liked=N` takes only products that N more people speak for than against. A person
+//! speaks for a product by evidence about it that is at least `executed`, and against it by a
+//! complaint about it; their last word counts, and that of its maker doesn't.
 //!
 //! A document only grows. A statement refers to earlier ones, and a wrong one is
 //! retracted by a later one.
@@ -15,8 +19,8 @@ use std::thread;
 
 use lines::{Signer, Table, Text};
 
-use crate::market::{Market, Plan};
-use crate::names::{KINDS, LEVELS};
+use crate::market::{Market, Plan, Voice};
+use crate::names::{EVIDENCE_RANK, KINDS, LEVELS};
 
 #[derive(Debug, Default, Clone, PartialEq)]
 pub struct Statement<'a> {
@@ -31,6 +35,7 @@ pub struct Statement<'a> {
     pub gives: Vec<&'a str>,
     pub cost: Option<u64>,
     pub budget: Option<u64>,
+    pub liked: Option<u64>,
     pub level: usize,
     pub text: &'a str,
     pub retracted: bool,
@@ -111,9 +116,29 @@ impl Document {
         Ok(parts.into_iter().collect::<Result<Vec<_>, _>>()?.into_iter().flatten().collect())
     }
 
+    /// Takes in, or takes back, what a statement says of products.
+    fn judge(&mut self, statement: &Statement, at: u32, take_back: bool) {
+        let good = match statement.kind {
+            "evidence" if statement.level >= EVIDENCE_RANK as usize => true,
+            "complaint" => false,
+            _ => return,
+        };
+        for name in &statement.about {
+            let judged = |target: &Statement, line| (target.kind == "product" && target.by != statement.by, line);
+            if let Some((true, product)) = self.get(name, judged) {
+                self.market.judge(product, statement.by, Voice { at, good }, take_back);
+            }
+        }
+    }
+
+    /// Who speaks for a product, and who against it?
+    pub fn rating(&self, product: &str) -> Option<(Vec<&str>, Vec<&str>)> {
+        self.get(product, |_, at| at).map(|at| self.market.rating(at))
+    }
+
     /// The products that meet a need, or else the things that nobody makes.
     pub fn plan(&self, need: &Statement) -> Result<Plan, Vec<String>> {
-        self.market.plan(&self.text, &need.has, &need.wants)
+        self.market.plan(&self.text, &need.has, &need.wants, need.liked)
     }
 
     /// What a line says, if it can be the next one.
@@ -163,12 +188,18 @@ impl lines::Document for Document {
         }
         if statement.kind == "retract" {
             let number = self.number(statement.name).ok_or("the file changed meanwhile")?;
-            let is_product = self.get(statement.name, |target, _| target.kind == "product");
-            if self.retracted.insert(number) && is_product == Some(true) {
-                self.market.retract(self.starts[number as usize].into());
+            let target = self.text.line(self.starts[number as usize].into()).map_err(|e| e.to_string())?;
+            if self.retracted.insert(number)
+                && let Some(target) = parse_line(&target)?
+            {
+                if target.kind == "product" {
+                    self.market.retract(self.starts[number as usize].into());
+                }
+                self.judge(&target, self.starts[number as usize], true);
             }
             return Ok(());
         }
+        self.judge(&statement, at as u32, false);
         if statement.kind == "product" {
             self.market.add(at, line, &statement);
         }
@@ -204,6 +235,8 @@ fn parse_line(text: &str) -> Result<Option<Statement<'_>>, String> {
             statement.budget = Some(number(limit)?);
         } else if let Some(cost) = word.strip_prefix("cost=") {
             statement.cost = Some(number(cost)?);
+        } else if let Some(liked) = word.strip_prefix("liked=") {
+            statement.liked = Some(number(liked)?);
         } else if let Some(level) = word.strip_prefix("level=") {
             let found = LEVELS.iter().position(|known| *known == level);
             statement.level = found.ok_or(format!("no level {level}: use {}", LEVELS.join(", ")))?;

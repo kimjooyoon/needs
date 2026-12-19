@@ -5,3 +5,6 @@ pub const KINDS: [&str; 16] = ["context", "resource", "state", "complaint", "pro
 
 /// How much is known about a statement, from least to most.
 pub const LEVELS: [&str; 6] = ["claimed", "observed", "hypothesized", "confirmed", "executed", "purchased"];
+
+/// From this rank on, a statement counts as evidence.
+pub const EVIDENCE_RANK: u64 = 4;

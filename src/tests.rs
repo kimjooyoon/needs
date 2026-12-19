@@ -215,3 +215,52 @@ fn nobody_speaks_for_another() {
     std::fs::remove_file(&file).unwrap();
     _ = [ours, theirs].map(|folder| std::fs::remove_dir_all(folder).unwrap());
 }
+
+#[test]
+fn only_what_is_liked_is_bought() {
+    let mut dice = Dice(3);
+    let mut differ = 0;
+    for _ in 0..8_000 {
+        // Who said what last of each product, kept apart from the document.
+        let market = random_market(&mut dice);
+        let count = market.lines().count();
+        let mut text = market.clone();
+        let mut said: Vec<(usize, String, i64, bool)> = Vec::new();
+        for i in 0..dice.roll(25) as usize {
+            let (product, who) = (dice.roll(count as u64) as usize, ["x", "ann", "bob", "eve"][dice.roll(4) as usize]);
+            if dice.roll(4) == 0
+                && let Some(at) = (0..said.len()).find(|_| dice.roll(3) == 0).filter(|at| !said[*at].3)
+            {
+                text += &format!("retract s{at} by {}\n", said[at].1);
+                said[at].3 = true;
+            }
+            let (line, worth) = match dice.roll(3) {
+                0 => (format!("evidence s{i} by {who} about p{product} level=purchased"), 1),
+                1 => (format!("complaint s{i} by {who} about p{product}"), -1),
+                _ => (format!("evidence s{i} by {who} about p{product} level=confirmed"), 0),
+            };
+            text += &(line + "\n");
+            said.push((product, who.into(), worth, false));
+        }
+        let score = |product: usize| -> i64 {
+            let last = |who: &str| said.iter().rev().find(|s| s.0 == product && s.1 == who && s.2 != 0 && !s.3);
+            ["ann", "bob", "eve"].iter().filter_map(|who| last(who)).map(|s| s.2).sum()
+        };
+        let least = dice.roll(3);
+        let liked: String = market
+            .lines()
+            .enumerate()
+            .filter(|(i, _)| score(*i) >= least as i64)
+            .map(|(_, l)| format!("{l}\n"))
+            .collect();
+        let need = format!("need n by buyer has {} wants {}", dice.things(2).join(" "), dice.things(2).join(" "));
+        let solve = |text: String| {
+            let document = parse(&text).unwrap();
+            document.get("n", |need, _| document.plan(need)).unwrap()
+        };
+        let (all, some) = (solve(format!("{text}{need} liked={least}\n")), solve(format!("{liked}{need}\n")));
+        assert_eq!(all, some, "{text}{need} liked={least}");
+        differ += usize::from(some != solve(format!("{market}{need}\n")));
+    }
+    assert!(differ > 500, "{differ}");
+}

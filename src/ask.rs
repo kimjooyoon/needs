@@ -10,7 +10,7 @@ use crate::names::LEVELS;
 
 pub const TOOL: Tool<Document> = Tool {
     name: "needs",
-    statement: r#"KIND NAME by WHO [from|about NAME..] [has|wants|takes|gives THING..] [cost=N] [cost<=N] [level=LEVEL] ["TEXT"], or retract NAME by WHO"#,
+    statement: r#"KIND NAME by WHO [from|about NAME..] [has|wants|takes|gives THING..] [cost=N] [cost<=N] [liked=N] [level=LEVEL] ["TEXT"], or retract NAME by WHO"#,
     questions: &[
         Question {
             name: "solve",
@@ -35,6 +35,12 @@ pub const TOOL: Tool<Document> = Tool {
             argument: Some("product"),
             help: "the needs whose plan has this product",
             answer: uses,
+        },
+        Question {
+            name: "rating",
+            argument: Some("product"),
+            help: "who speaks for a product, and who against it",
+            answer: rating,
         },
         Question {
             name: "why",
@@ -69,7 +75,7 @@ fn solve(document: &Document, name: &str) -> Result<Value, String> {
             let fits = need.budget.is_none_or(|budget| plan.cost <= budget);
             json!({"need": name, "solved": fits, "buy": plan.steps, "cost": plan.cost, "budget": need.budget})
         }
-        Err(lacking) => json!({"need": name, "solved": false, "nobody_makes": lacking}),
+        Err(lacking) => json!({"need": name, "solved": false, "nobody_makes": lacking, "liked": need.liked}),
     })
 }
 
@@ -83,6 +89,10 @@ fn order(document: &Document, name: &str) -> Result<Value, String> {
     }
     let mut lines = vec![format!("# {name} of {payer}: {} products, cost {}", plan.steps.len(), plan.cost)];
     for step in &plan.steps {
+        if step.contains('.') {
+            // (`deals` takes what follows the last dot of an offer for the product)
+            return Err(format!("{step} can't be ordered: its name has a dot"));
+        }
         lines.push(get(document, step, "product", |product| match product.cost.unwrap_or(0) {
             0 => format!("# {step} of {} costs nothing", product.by),
             _ if product.by == payer => format!("# {step} is {payer}'s own"),
@@ -119,6 +129,13 @@ fn uses(document: &Document, name: &str) -> Result<Value, String> {
         plan.is_ok_and(|plan| plan.steps.iter().any(|step| step == name)).then(|| need.name.to_string())
     })?;
     Ok(json!({"product": name, "helps": helped}))
+}
+
+fn rating(document: &Document, name: &str) -> Result<Value, String> {
+    get(document, name, "product", |_| ())?;
+    let (good, bad) = document.rating(name).unwrap_or_default();
+    let score = good.len() as i64 - bad.len() as i64;
+    Ok(json!({"product": name, "score": score, "for": good, "against": bad}))
 }
 
 fn show(statement: &Statement, line: usize) -> Value {
