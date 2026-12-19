@@ -12,7 +12,7 @@ use crate::names::LEVELS;
 pub const TOOL: Tool<Document> = Tool {
     name: "needs",
     statement: || {
-        r#"KIND NAME by WHO [from|about NAME..] [has|wants|takes|gives THING..] [cost=N] [cost<=N] [liked=N] [every=DAYS] [level=LEVEL] ["TEXT"], or retract NAME by WHO; KIND is need, product, evidence, complaint, context and others"#.into()
+        r#"KIND NAME by WHO [from|about NAME..] [has|wants|takes|gives THING..] [cost=N] [cost<=N] [liked=N] [every=DAYS] [level=LEVEL] ["TEXT"], or retract NAME by WHO; KIND is product (what somebody sells, also a service), need, complaint, evidence, context and others"#.into()
     },
     questions: &[
         Question::new(
@@ -98,7 +98,7 @@ pub fn offers(
         let plan = document.plan_with(&need, known, takes, &counts).map_err(|lacking| {
             let anybody = Statement { liked: None, ..need.clone() };
             let who = if document.plan_with(&anybody, known, takes, &counts).is_ok() {
-                "nobody whom enough buyers praise, less those who complain,"
+                "nobody with enough praise (1 for each buyer who paid, less 1 for each who complains or won a dispute)"
             } else if document.plan(&anybody).is_ok() {
                 "nobody who could take an offer now"
             } else {

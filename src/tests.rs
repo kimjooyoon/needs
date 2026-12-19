@@ -268,6 +268,8 @@ fn a_long_chain_is_planned_fast() {
 fn nobody_speaks_for_another() {
     let file = std::env::temp_dir().join(format!("needs-{}", std::process::id()));
     let (path, ours, theirs) = (file.to_str().unwrap(), file.with_extension("keys"), file.with_extension("eve"));
+    // (a test that was stopped may have left it, and had the same number)
+    _ = std::fs::remove_file(&file);
     let mut store = Store::<Document>::with_keys(path, ours.clone());
     store.key("ann").unwrap();
     store.add("need report by ann wants pdf \"Every week\"").unwrap();

@@ -386,9 +386,10 @@ impl Document {
             Some(by) if statement.kind == "retract" && by != statement.by => {
                 Err(format!("only {by} can retract {}", statement.name))
             }
-            Some(_) if statement.kind != "retract" => {
-                Err(format!("{} is defined already; a need and a product can't share a name", statement.name))
-            }
+            Some(_) if statement.kind != "retract" => Err(format!(
+                "{} is defined already: take another name, also if that is of another kind or retracted",
+                statement.name
+            )),
             _ => Ok(Some(statement)),
         }
     }
@@ -486,8 +487,8 @@ impl lines::Document for Document {
     }
 }
 
-fn parse_line(text: &str) -> Result<Option<Statement<'_>>, String> {
-    let (words, text) = match text.split_once('"') {
+fn parse_line(line: &str) -> Result<Option<Statement<'_>>, String> {
+    let (words, text) = match line.split_once('"') {
         Some((words, rest)) => {
             let quoted = rest.trim_end().strip_suffix('"').ok_or("a text ends with `\"`, at the end of the line")?;
             if quoted.contains('"') {
@@ -495,10 +496,13 @@ fn parse_line(text: &str) -> Result<Option<Statement<'_>>, String> {
             }
             (words, quoted)
         }
-        None => (text, ""),
+        None => (line, ""),
     };
     let mut words = words.split_whitespace();
-    let Some(kind) = words.next().filter(|kind| !kind.starts_with('#')) else { return Ok(None) };
+    let Some(kind) = words.next().filter(|kind| !kind.starts_with('#')) else {
+        let is_text = line.trim_start().starts_with('"');
+        return if is_text { Err("a text alone says nothing, it ends a statement".into()) } else { Ok(None) };
+    };
     if kind != "retract" && !KINDS.contains(&kind) {
         return Err(format!("no kind {kind}: use {} or retract", KINDS.join(", ")));
     }
@@ -531,6 +535,7 @@ fn parse_line(text: &str) -> Result<Option<Statement<'_>>, String> {
                 "by" if statement.by.is_empty() => statement.by = word,
                 "from" => statement.from.push(word),
                 "about" => statement.about.push(word),
+                "has" if kind == "product" => return Err("a product `gives` things, and may take some".into()),
                 "has" => statement.has.push(word),
                 "wants" => statement.wants.push(word),
                 "takes" => statement.takes.push(word),
