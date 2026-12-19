@@ -1,8 +1,6 @@
 //! The questions that people and agents can ask. The command line and the MCP
 //! server both come from this one table, and both answer in JSON.
 
-use std::collections::BTreeMap;
-
 use lines::{Question, Tool, Value, json};
 
 use crate::lang::{Document, Statement};
@@ -124,44 +122,20 @@ impl First {
 }
 
 fn gaps(document: &Document, _: &str) -> Result<Value, String> {
-    let parts =
-        document.plans(|(missing, too_dear): &mut (BTreeMap<String, First>, First), need, plan| match plan {
-            Err(lacking) => lacking.into_iter().for_each(|thing| {
-                let waiting = missing.entry(thing).or_default();
-                waiting.add(First::one(|| need.name.into(), waiting, 10), 10);
-            }),
-            Ok(plan) => {
-                if let Some(budget) = need.budget.filter(|budget| plan.cost > *budget) {
-                    let dear = || json!({"need": need.name, "cost": plan.cost, "budget": budget});
-                    too_dear.add(First::one(dear, too_dear, SHOWN), SHOWN);
-                }
-            }
-        })?;
-    let (mut missing, mut too_dear) = (BTreeMap::<String, First>::new(), First::default());
-    for (things, dear) in parts {
-        things.into_iter().for_each(|(thing, waiting)| missing.entry(thing).or_default().add(waiting, 10));
-        too_dear.add(dear, SHOWN);
-    }
-    let count = missing.len();
-    let mut missing: Vec<_> = missing.into_iter().collect();
-    missing.sort_by_key(|(_, waiting)| std::cmp::Reverse(waiting.count));
-    let show = |(thing, waiting): &(String, First)| json!({"nobody_makes": thing, "waiting": waiting.count, "needs": waiting.first});
-    let missing: Vec<_> = missing.iter().take(SHOWN).map(show).collect();
-    Ok(
-        json!({"missing_count": count, "missing": missing, "too_dear_count": too_dear.count, "too_dear": too_dear.first}),
-    )
+    let gaps = document.gaps(SHOWN, 10);
+    let missing = gaps.missing.iter();
+    let missing = missing.map(|m| json!({"nobody_makes": m.thing, "waiting": m.waiting, "needs": m.needs}));
+    let dear = gaps.too_dear.iter().map(|(need, cost, budget)| json!({"need": need, "cost": cost, "budget": budget}));
+    Ok(json!({
+        "missing_count": gaps.missing_count, "missing": missing.collect::<Vec<_>>(),
+        "too_dear_count": gaps.too_dear_count, "too_dear": dear.collect::<Vec<_>>(),
+    }))
 }
 
 fn uses(document: &Document, name: &str) -> Result<Value, String> {
     get(document, name, "product", |_| ())?;
-    let parts = document.plans(|helped: &mut First, need, plan| {
-        if plan.is_ok_and(|plan| plan.steps.iter().any(|step| step == name)) {
-            helped.add(First::one(|| need.name.into(), helped, SHOWN), SHOWN);
-        }
-    })?;
-    let mut helped = First::default();
-    parts.into_iter().for_each(|part| helped.add(part, SHOWN));
-    Ok(json!({"product": name, "helps_count": helped.count, "helps": helped.first}))
+    let helped = document.uses(name);
+    Ok(json!({"product": name, "helps_count": helped.len(), "helps": helped[..helped.len().min(SHOWN)]}))
 }
 
 fn rating(document: &Document, name: &str) -> Result<Value, String> {

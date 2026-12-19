@@ -13,11 +13,13 @@
 //! A document only grows. A statement refers to earlier ones, and a wrong one is
 //! retracted by a later one.
 
+use std::cmp::Reverse;
 use std::collections::BTreeSet;
 use std::thread;
 
 use lines::{Array, Part, Signer, Table, Text};
 
+use crate::demand::{Demand, Outcome};
 use crate::market::{Market, Plan, Voice};
 use crate::names::{EVIDENCE_RANK, KINDS, LEVELS};
 
@@ -55,6 +57,23 @@ pub struct Document {
     /// The number of a statement about another one, and the place after the mention before, or 0.
     about: Array<[u32; 2]>,
     market: Market,
+    demand: Demand,
+}
+
+/// What can't be had, by how many needs wait for it.
+pub struct Gaps {
+    pub missing_count: usize,
+    pub missing: Vec<Missing>,
+    pub too_dear_count: usize,
+    /// Needs, what they would cost, and what they may.
+    pub too_dear: Vec<(String, u64, u64)>,
+}
+
+pub struct Missing {
+    pub thing: String,
+    pub waiting: u32,
+    /// The first of the needs.
+    pub needs: Vec<String>,
 }
 
 impl Document {
@@ -66,7 +85,10 @@ impl Document {
 
     /// Shows a statement to `look`, if there is one with this name, with the position of its line.
     pub fn get<T>(&self, name: &str, look: impl FnOnce(&Statement, u64) -> T) -> Option<T> {
-        let number = self.number(name)?;
+        self.show(self.number(name)?, look)
+    }
+
+    fn show<T>(&self, number: u32, look: impl FnOnce(&Statement, u64) -> T) -> Option<T> {
         let at = self.starts[number as usize].into();
         let line = self.text.line(at).ok()?;
         let mut statement = parse_line(&line).ok()??;
@@ -85,11 +107,7 @@ impl Document {
         let mut shown = Vec::new();
         while next > 0 {
             let [number, before] = self.about[next as usize - 1];
-            let line = self.text.line(self.starts[number as usize].into()).unwrap_or_default();
-            if let Ok(Some(mut statement)) = parse_line(&line) {
-                statement.retracted = self.retracted[number as usize] != 0;
-                shown.push(look(&statement));
-            }
+            shown.extend(self.show(number, |statement, _| look(statement)));
             next = before;
         }
         shown.reverse();
@@ -136,20 +154,91 @@ impl Document {
         })
     }
 
-    /// Plans for every need that isn't retracted, side by side. `look` puts together what is to be known of
-    /// them, and the results are in the order of the document.
-    pub fn plans<T: Send + Default>(
+    /// Plans for these needs, side by side, but for the retracted ones.
+    fn plans<T: Send>(
         &self,
-        look: impl Fn(&mut T, &Statement, Result<Plan, Vec<String>>) + Sync,
-    ) -> Result<Vec<T>, String> {
-        self.each(|made, number, line| {
-            if self.retracted[number] == 0
-                && line.trim_start().starts_with("need")
-                && let Ok(Some(need)) = parse_line(line)
-                && need.kind == "need"
-            {
-                look(made, &need, self.plan(&need));
+        needs: &[usize],
+        look: impl Fn(usize, &Statement, Result<Plan, Vec<String>>) -> Option<T> + Sync,
+    ) -> Vec<T> {
+        let work = |needs: &[usize]| -> Vec<T> {
+            let plan = |need: &usize| {
+                let plan = |s: &Statement, _| if s.retracted { None } else { look(*need, s, self.plan(s)) };
+                self.show(self.demand.number(*need), plan)?
+            };
+            needs.iter().filter_map(plan).collect()
+        };
+        let workers = thread::available_parallelism().map_or(1, |n| n.get());
+        if needs.len() < 64 {
+            return work(needs);
+        }
+        thread::scope(|scope| {
+            let running: Vec<_> =
+                needs.chunks(needs.len().div_ceil(workers)).map(|needs| scope.spawn(move || work(needs))).collect();
+            running.into_iter().flat_map(|part| part.join().expect("no panic")).collect()
+        })
+    }
+
+    /// Finds out again what the needs lack that have changed, or whose market has. Returns how many that were.
+    fn settle(&mut self) -> usize {
+        let changed = self.demand.changed();
+        let reach = (!changed.is_empty()).then(|| self.market.reach_of(&changed));
+        let open = self.demand.open(reach.as_ref());
+        let outcomes = self.plans(&open, |need, s, plan| {
+            let outcome = match plan {
+                Err(lacking) => Outcome::Lacks(lacking.iter().filter_map(|thing| self.market.find(thing)).collect()),
+                Ok(plan) if s.budget.is_some_and(|budget| plan.cost > budget) => Outcome::TooDear,
+                Ok(_) => Outcome::Solved,
+            };
+            Some((need, outcome))
+        });
+        if !open.is_empty() || !changed.is_empty() {
+            self.demand.settle(outcomes);
+        }
+        open.len()
+    }
+
+    /// What the needs lacked when they were last settled.
+    pub fn gaps(&self, shown: usize, each: usize) -> Gaps {
+        let needs = || {
+            let is_there = |need: &usize| self.retracted[self.demand.number(*need) as usize] == 0;
+            (0..self.demand.len()).filter(is_there)
+        };
+        // For each thing, how many needs wait for it, and then its place in the answer.
+        let mut waiting = vec![0u32; self.market.things()];
+        needs().for_each(|need| self.demand.lacking(need).for_each(|thing| waiting[thing as usize] += 1));
+        let counts = waiting.iter().enumerate().filter(|(_, count)| **count > 0);
+        let mut most: Vec<(u32, u32)> = counts.map(|(thing, count)| (thing as u32, *count)).collect();
+        let missing_count = most.len();
+        most.sort_by_key(|(thing, count)| (Reverse(*count), *thing));
+        most.truncate(shown);
+        waiting.fill(u32::MAX);
+        most.iter().enumerate().for_each(|(at, (thing, _))| waiting[*thing as usize] = at as u32);
+        let mut missing: Vec<Missing> = most
+            .iter()
+            .map(|(thing, count)| Missing { thing: self.market.name(*thing), waiting: *count, needs: Vec::new() })
+            .collect();
+        let name = |need: usize| self.show(self.demand.number(need), |s, _| s.name.to_string()).unwrap_or_default();
+        for need in needs() {
+            for thing in self.demand.lacking(need) {
+                if let Some(missing) = missing.get_mut(waiting[thing as usize] as usize)
+                    && missing.needs.len() < each
+                {
+                    missing.needs.push(name(need));
+                }
             }
+        }
+        let dear: Vec<usize> = needs().filter(|need| self.demand.is_too_dear(*need)).collect();
+        let too_dear = self
+            .plans(&dear[..dear.len().min(shown)], |_, s, plan| Some((s.name.to_string(), plan.ok()?.cost, s.budget?)));
+        Gaps { missing_count, missing, too_dear_count: dear.len(), too_dear }
+    }
+
+    /// The needs whose plan has this product, in order.
+    pub fn uses(&self, product: &str) -> Vec<String> {
+        let Some(at) = self.get(product, |_, at| at) else { return Vec::new() };
+        let concerned = self.demand.concerned(&self.market.reach_of(&[self.market.product(at)]));
+        self.plans(&concerned, |_, s, plan| {
+            plan.is_ok_and(|plan| plan.steps.iter().any(|step| step == product)).then(|| s.name.to_string())
         })
     }
 
@@ -165,6 +254,7 @@ impl Document {
         for name in &statement.about {
             let judged = |target: &Statement, line| (target.kind == "product" && target.by != statement.by, line);
             if let Some((true, product)) = self.get(name, judged) {
+                self.demand.change(self.market.product(product));
                 self.market.judge(&self.text, product, &Voice { who, who_at, at, good }, take_back);
             }
         }
@@ -210,6 +300,7 @@ impl lines::Document for Document {
             last_about: Array::default(),
             about: Array::default(),
             market: Market::default(),
+            demand: Demand::default(),
         }
     }
 
@@ -226,7 +317,12 @@ impl lines::Document for Document {
             vec![&mut self.starts, &mut self.retracted, &mut self.counts, &mut self.last_about, &mut self.about];
         parts.extend(self.names.parts());
         parts.extend(self.market.parts());
+        parts.extend(self.demand.parts());
         parts
+    }
+
+    fn prepare(&mut self, question: &str) -> Result<usize, String> {
+        Ok(if question == "gaps" { self.settle() } else { 0 })
     }
 
     fn signer<'a>(&self, line: &'a str) -> Signer<'a> {
@@ -249,7 +345,9 @@ impl lines::Document for Document {
             {
                 self.counts[rank(target.kind)] -= 1;
                 if target.kind == "product" {
-                    self.market.retract(self.starts[number as usize].into());
+                    let at = self.starts[number as usize].into();
+                    self.market.retract(at);
+                    self.demand.change(self.market.product(at));
                 }
                 self.judge(&target, &target_line, self.starts[number as usize], true);
             }
@@ -257,12 +355,18 @@ impl lines::Document for Document {
         }
         self.judge(&statement, line, at as u32, false);
         if statement.kind == "product" {
-            self.market.add(at, line, &statement);
+            let product = self.market.add(at, line, &statement);
+            self.demand.change(product);
         }
         let number = self.starts.len() as u32;
         for target in statement.about.iter().filter_map(|name| self.number(name)).collect::<BTreeSet<_>>() {
             self.about.push([number, self.last_about[target as usize]]);
             self.last_about[target as usize] = self.about.len() as u32;
+        }
+        if statement.kind == "need" {
+            let mut numbers = |things: &[&str]| -> Vec<u32> { things.iter().map(|s| self.market.number(s)).collect() };
+            let (has, wants) = (numbers(&statement.has), numbers(&statement.wants));
+            self.demand.add(number, &has, &wants);
         }
         self.counts[rank(statement.kind)] += 1;
         self.last_about.push(0);

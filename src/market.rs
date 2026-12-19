@@ -14,6 +14,21 @@ use lines::{Array, Part, Table, Text};
 
 use crate::lang::Statement;
 
+/// See [`Market::reach_of`].
+pub struct Reach {
+    before: Vec<bool>,
+    /// Can somebody get there who has nothing?
+    from_nothing: bool,
+    after: Vec<bool>,
+}
+
+impl Reach {
+    pub fn concerns(&self, has: &[u32], wants: &[u32]) -> bool {
+        let any = |things: &[u32], seen: &[bool]| things.iter().any(|thing| seen[*thing as usize]);
+        any(wants, &self.after) && (self.from_nothing || any(has, &self.before))
+    }
+}
+
 /// The products of a document, ready to search. It grows with the document.
 /// The names of products aren't in it, but their positions in the text.
 #[derive(Default)]
@@ -39,8 +54,9 @@ pub struct Market {
 struct Thing {
     /// Where its name ends in the names.
     end: u32,
-    /// The last link by which a product takes it, or [`NONE`].
-    last: u32,
+    /// The last links by which a product takes it and gives it, or [`NONE`].
+    taken: u32,
+    given: u32,
 }
 
 #[derive(Clone, Copy, Pod, Zeroable)]
@@ -94,7 +110,7 @@ struct Product {
 #[repr(C)]
 struct Link {
     thing: u32,
-    /// The link before this one by which a product takes the same thing, or [`NONE`].
+    /// The link before this one by which a product takes, or gives, the same thing, or [`NONE`].
     next: u32,
 }
 
@@ -112,6 +128,16 @@ pub struct Plan {
 type Best = HashMap<u32, (u64, Option<u32>)>;
 
 impl Market {
+    /// How many things there are.
+    pub fn things(&self) -> usize {
+        self.ends.len()
+    }
+
+    pub fn name(&self, thing: u32) -> String {
+        let start = if thing == 0 { 0 } else { self.ends[thing as usize - 1].end as usize };
+        String::from_utf8_lossy(self.names.slice(start..self.ends[thing as usize].end as usize)).into()
+    }
+
     pub fn parts(&mut self) -> Vec<&mut dyn Part> {
         let mut parts: Vec<&mut dyn Part> = vec![&mut self.products, &mut self.links, &mut self.names, &mut self.ends];
         parts.extend([&mut self.sources as &mut dyn Part, &mut self.people, &mut self.voices]);
@@ -119,22 +145,23 @@ impl Market {
         parts
     }
 
-    /// Takes in a product, whose line starts at this position of the text.
-    pub fn add(&mut self, at: u64, line: &str, product: &Statement) {
+    /// Takes in a product, whose line starts at this position of the text, and gives its number.
+    pub fn add(&mut self, at: u64, line: &str, product: &Statement) -> u32 {
         let name = at + (product.name.as_ptr() as usize - line.as_ptr() as usize) as u64;
         let number = self.products.len() as u32;
         let takes = self.links.len();
         for word in &product.takes {
             let thing = self.number(word);
             if !self.links.slice(takes..self.links.len()).iter().any(|link| link.thing == thing) {
-                let next = std::mem::replace(&mut self.ends[thing as usize].last, self.links.len() as u32);
+                let next = std::mem::replace(&mut self.ends[thing as usize].taken, self.links.len() as u32);
                 self.links.push(Link { thing, next });
             }
         }
         let gives = self.links.len();
         for word in &product.gives {
             let thing = self.number(word);
-            self.links.push(Link { thing, next: NONE });
+            let next = std::mem::replace(&mut self.ends[thing as usize].given, self.links.len() as u32);
+            self.links.push(Link { thing, next });
         }
         if takes == gives {
             self.sources.push(number);
@@ -142,6 +169,7 @@ impl Market {
         let cost = product.cost.unwrap_or(0) as u32;
         let (name, takes, gives) = (name as u32, takes as u32, gives as u32);
         self.products.push(Product { name, cost, takes, gives, score: 0, people: NONE });
+        number
     }
 
     /// Sells the product whose line starts here no more.
@@ -151,7 +179,7 @@ impl Market {
     }
 
     /// The number of the product whose line starts here.
-    fn product(&self, at: u64) -> u32 {
+    pub fn product(&self, at: u64) -> u32 {
         self.products.partition_point(|product| u64::from(product.name) < at) as u32
     }
 
@@ -224,16 +252,16 @@ impl Market {
         product.cost != RETRACTED && liked.is_none_or(|least| i64::from(product.score) >= least as i64)
     }
 
-    /// The number of a thing, which is new if no product had it before.
-    fn number(&mut self, name: &str) -> u32 {
+    /// The number of a thing, which may be new.
+    pub fn number(&mut self, name: &str) -> u32 {
         self.find(name).unwrap_or_else(|| {
             self.names.extend(name.as_bytes());
-            self.ends.push(Thing { end: self.names.len() as u32, last: NONE });
+            self.ends.push(Thing { end: self.names.len() as u32, taken: NONE, given: NONE });
             self.things.push(name)
         })
     }
 
-    fn find(&self, name: &str) -> Option<u32> {
+    pub fn find(&self, name: &str) -> Option<u32> {
         self.things.find(name, |thing| {
             let end = self.ends[thing as usize].end as usize;
             let start = if thing == 0 { 0 } else { self.ends[thing as usize - 1].end as usize };
@@ -252,12 +280,41 @@ impl Market {
         self.products[product as usize].gives as usize..end
     }
 
+    /// The products of this link and of those before it.
+    fn linked(&self, last: u32) -> impl Iterator<Item = u32> {
+        let link = |at: u32| (at != NONE).then_some(at);
+        let links = std::iter::successors(link(last), move |at| link(self.links[*at as usize].next));
+        links.map(|at| self.products.partition_point(|product| product.takes <= at) as u32 - 1)
+    }
+
     /// The products that take a thing.
     fn takers(&self, thing: u32) -> impl Iterator<Item = u32> {
-        let link = |at: u32| (at != NONE).then_some(at);
-        let links =
-            std::iter::successors(link(self.ends[thing as usize].last), move |at| link(self.links[*at as usize].next));
-        links.map(|at| self.products.partition_point(|product| product.takes <= at) as u32 - 1)
+        self.linked(self.ends[thing as usize].taken)
+    }
+
+    /// Whom a change of these products can concern: those who have something that can lead to them, and want
+    /// something that they can lead to.
+    pub fn reach_of(&self, products: &[u32]) -> Reach {
+        let walk = |back: bool| {
+            let (mut seen, mut from_nothing) = (vec![false; self.ends.len()], false);
+            let (mut products, mut things) = (products.to_vec(), Vec::new());
+            loop {
+                for product in products.drain(..) {
+                    let links = if back { self.takes(product) } else { self.gives(product) };
+                    from_nothing |= back && links.is_empty();
+                    for link in self.links.slice(links) {
+                        if !std::mem::replace(&mut seen[link.thing as usize], true) {
+                            things.push(link.thing);
+                        }
+                    }
+                }
+                let Some(thing) = things.pop() else { return (seen, from_nothing) };
+                let Thing { taken, given, .. } = self.ends[thing as usize];
+                products.extend(self.linked(if back { given } else { taken }));
+            }
+        };
+        let (before, from_nothing) = walk(true);
+        Reach { before, from_nothing, after: walk(false).0 }
     }
 
     /// The products that get someone who has `has` to all of `wants`, or else the
@@ -266,7 +323,8 @@ impl Market {
     /// the cheapest of all. With `liked`, it has only products that so many more people speak for than against.
     pub fn plan(&self, text: &Text, has: &[&str], wants: &[&str], liked: Option<u64>) -> Result<Plan, Vec<String>> {
         let wanted: Vec<&str> = wants.iter().filter(|thing| !has.contains(thing)).copied().collect();
-        let goals: Vec<Option<u32>> = wanted.iter().map(|thing| self.find(thing)).collect();
+        let made = |thing: &u32| self.ends[*thing as usize].given != NONE;
+        let goals: Vec<Option<u32>> = wanted.iter().map(|thing| self.find(thing).filter(made)).collect();
         let known: Vec<u32> = goals.iter().flatten().copied().collect();
         let best = self.reach(has.iter().filter_map(|thing| self.find(thing)), &known, liked);
         let lacking = wanted.iter().zip(&goals).filter(|(_, goal)| goal.is_none_or(|goal| !best.contains_key(&goal)));

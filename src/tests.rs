@@ -294,3 +294,76 @@ fn what_is_kept_is_what_is_written() {
     let found = document.search(&["n39".into()], |found: &mut Vec<String>, s| found.push(s.name.to_string())).unwrap();
     assert!(found.concat().contains(&"n39".to_string()) && found.concat().len() >= 11);
 }
+
+/// The gaps that are kept through many changes against those of a document that is read afresh, and the needs
+/// that use a product against the plans of all needs.
+#[test]
+fn only_what_a_change_concerns_is_planned_again() {
+    use lines::Document as _;
+    let mut dice = Dice(11);
+    for round in 0..150 {
+        let mut text = String::new();
+        let mut document = parse("").unwrap();
+        let (mut names, mut products, mut needs) = (Vec::new(), Vec::new(), Vec::new());
+        let things = 4 + dice.roll(12);
+        for i in 0..60 {
+            let mut some =
+                |most| (0..dice.roll(most)).map(|_| format!("t{}", dice.roll(things))).collect::<Vec<_>>().join(" ");
+            let (two, one) = (some(3), some(2));
+            let line = match dice.roll(10) {
+                0..4 => {
+                    products.push(format!("n{i}"));
+                    format!("product n{i} by m takes {two} gives {one} t{} cost={}", dice.roll(things), dice.roll(9))
+                }
+                4..8 => {
+                    needs.push(format!("n{i}"));
+                    let limits = ["", "cost<=6", "liked=1"][dice.roll(3) as usize];
+                    format!("need n{i} by w has {two} wants {one} t{} {limits}", dice.roll(things))
+                }
+                8 if !products.is_empty() => {
+                    let about = &products[dice.roll(products.len() as u64) as usize];
+                    let kind = ["complaint", "evidence"][dice.roll(2) as usize];
+                    format!("{kind} n{i} by p{} about {about} level=executed", dice.roll(3))
+                }
+                _ if !names.is_empty() => {
+                    let (name, by): &(String, &str) = &names[dice.roll(names.len() as u64) as usize];
+                    format!("retract {name} by {by}")
+                }
+                _ => continue,
+            };
+            let by = line.split(" by ").nth(1).unwrap().split(' ').next().unwrap();
+            if !line.starts_with("retract") {
+                let by = ["m", "w", "p0", "p1", "p2"].into_iter().find(|known| *known == by).unwrap();
+                names.push((format!("n{i}"), by));
+            }
+            let at = text.len() as u64;
+            text += &format!("{line}\n");
+            *document.text() = Text::Memory(text.clone());
+            document.add(at, &line).unwrap();
+            if dice.roll(4) == 0 {
+                document.prepare("gaps").unwrap();
+                let mut fresh = parse(&text).unwrap();
+                fresh.prepare("gaps").unwrap();
+                let gaps = |document: &Document| {
+                    let gaps = document.gaps(1000, 1000);
+                    let mut missing: Vec<_> = gaps.missing.into_iter().map(|m| (m.thing, m.waiting, m.needs)).collect();
+                    missing.sort();
+                    (gaps.missing_count, missing, gaps.too_dear_count, gaps.too_dear)
+                };
+                assert_eq!(gaps(&document), gaps(&fresh), "round {round}\n{text}");
+            }
+        }
+        for product in &products {
+            let users = needs.iter().filter(|need| {
+                let used = document
+                    .get(need, |s, _| !s.retracted && document.plan(s).is_ok_and(|plan| plan.steps.contains(product)));
+                used.unwrap()
+            });
+            assert_eq!(
+                document.uses(product).iter().collect::<Vec<_>>(),
+                users.collect::<Vec<_>>(),
+                "{product}\n{text}"
+            );
+        }
+    }
+}
