@@ -9,9 +9,9 @@ use std::cmp::Reverse;
 use std::collections::{BinaryHeap, HashMap, HashSet};
 use std::ops::Range;
 
+use lines::{Table, Text};
+
 use crate::lang::Statement;
-use crate::table::Table;
-use crate::text::Text;
 
 /// The products of a document, ready to search. It grows with the document.
 /// The names of products aren't in it, but their positions in the text.

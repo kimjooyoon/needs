@@ -3,47 +3,48 @@
 
 use std::collections::BTreeMap;
 
-use serde_json::{Value, json};
+use lines::{Question, Tool, Value, json};
 
 use crate::lang::{Document, Statement};
 use crate::names::LEVELS;
 
-pub struct Question {
-    pub name: &'static str,
-    /// What the argument is, if it takes one.
-    pub argument: Option<&'static str>,
-    pub help: &'static str,
-    pub answer: fn(&Document, &str) -> Result<Value, String>,
-}
-
-pub const QUESTIONS: &[Question] = &[
-    Question {
-        name: "solve",
-        argument: Some("need"),
-        help: "the products that meet a need, in order, with their cost",
-        answer: solve,
-    },
-    Question {
-        name: "gaps",
-        argument: None,
-        help: "what no product can make, by how many needs wait for it",
-        answer: gaps,
-    },
-    Question { name: "uses", argument: Some("product"), help: "the needs whose plan has this product", answer: uses },
-    Question {
-        name: "why",
-        argument: Some("name"),
-        help: "a statement, what it comes from, and what is said about it",
-        answer: why,
-    },
-    Question {
-        name: "find",
-        argument: Some("words"),
-        help: "the statements that hold all of these words",
-        answer: find,
-    },
-    Question { name: "count", argument: None, help: "how many statements there are of each kind", answer: count },
-];
+pub const TOOL: Tool<Document> = Tool {
+    name: "needs",
+    statement: r#"KIND NAME by WHO [from|about NAME..] [has|wants|takes|gives THING..] [cost=N] [cost<=N] [level=LEVEL] ["TEXT"], or retract NAME by WHO"#,
+    questions: &[
+        Question {
+            name: "solve",
+            argument: Some("need"),
+            help: "the products that meet a need, in order, with their cost",
+            answer: solve,
+        },
+        Question {
+            name: "gaps",
+            argument: None,
+            help: "what no product can make, by how many needs wait for it",
+            answer: gaps,
+        },
+        Question {
+            name: "uses",
+            argument: Some("product"),
+            help: "the needs whose plan has this product",
+            answer: uses,
+        },
+        Question {
+            name: "why",
+            argument: Some("name"),
+            help: "a statement, what it comes from, and what is said about it",
+            answer: why,
+        },
+        Question {
+            name: "find",
+            argument: Some("words"),
+            help: "the statements that hold all of these words",
+            answer: find,
+        },
+        Question { name: "count", argument: None, help: "how many statements there are of each kind", answer: count },
+    ],
+};
 
 /// Shows `look` a statement of this kind, if it isn't retracted.
 fn get<T>(document: &Document, name: &str, kind: &str, look: impl FnOnce(&Statement) -> T) -> Result<T, String> {

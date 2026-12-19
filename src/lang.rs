@@ -13,10 +13,10 @@ use std::collections::HashSet;
 use std::ops::Range;
 use std::thread;
 
+use lines::{Table, Text};
+
 use crate::market::{Market, Plan};
 use crate::names::{KINDS, LEVELS};
-use crate::table::Table;
-use crate::text::Text;
 
 #[derive(Debug, Default, Clone, PartialEq)]
 pub struct Statement<'a> {
@@ -47,11 +47,6 @@ pub struct Document {
 }
 
 impl Document {
-    pub fn new(text: Text) -> Self {
-        let (starts, retracted) = (Vec::new(), HashSet::new());
-        Document { text, starts, names: Table::default(), retracted, market: Market::default() }
-    }
-
     /// The number of a statement.
     fn number(&self, name: &str) -> Option<u32> {
         let has_name = |line: String| line.split_whitespace().nth(1).is_some_and(|word| word == name);
@@ -122,7 +117,7 @@ impl Document {
     }
 
     /// What a line says, if it can be the next one.
-    pub fn check<'a>(&self, line: &'a str) -> Result<Option<Statement<'a>>, String> {
+    fn parse<'a>(&self, line: &'a str) -> Result<Option<Statement<'a>>, String> {
         let Some(statement) = parse_line(line)? else { return Ok(None) };
         for name in statement.from.iter().chain(&statement.about) {
             if self.number(name).is_none() {
@@ -138,10 +133,24 @@ impl Document {
             _ => Ok(Some(statement)),
         }
     }
+}
 
-    /// Takes in the next line of the text, which starts at this position.
-    pub fn add(&mut self, at: u64, line: &str) -> Result<(), String> {
-        let Some(statement) = self.check(line)? else { return Ok(()) };
+impl lines::Document for Document {
+    fn new(text: Text) -> Self {
+        let (starts, retracted) = (Vec::new(), HashSet::new());
+        Document { text, starts, names: Table::default(), retracted, market: Market::default() }
+    }
+
+    fn text(&mut self) -> &mut Text {
+        &mut self.text
+    }
+
+    fn check(&self, line: &str) -> Result<(), String> {
+        self.parse(line).map(|_| ())
+    }
+
+    fn add(&mut self, at: u64, line: &str) -> Result<(), String> {
+        let Some(statement) = self.parse(line)? else { return Ok(()) };
         if at + line.len() as u64 >= u32::MAX.into() {
             return Err("a document can't be larger than 4 GiB".into());
         }

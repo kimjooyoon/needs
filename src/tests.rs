@@ -1,12 +1,12 @@
-//! Attacks on the language, the search and the server.
+//! Attacks on the language and the search. `lines` has those on files and the server.
 
 use std::collections::HashMap;
 
+use lines::{Document as _, Store, Text};
+
+use crate::ask::TOOL;
 use crate::lang::{Document, Statement};
 use crate::market::Plan;
-use crate::mcp;
-use crate::store::Store;
-use crate::text::Text;
 
 fn parse(text: &str) -> Result<Document, String> {
     let mut document = Document::new(Text::Memory(text.into()));
@@ -93,31 +93,6 @@ fn slow_costs(products: &[Product], has: &[String]) -> HashMap<String, u64> {
     }
 }
 
-/// Every statement, with its line.
-fn everything(document: &Document) -> Vec<String> {
-    let mut all = Vec::new();
-    document.each(|s, line| all.push(format!("{line} {s:?}"))).unwrap();
-    all
-}
-
-#[test]
-fn lines_are_whole_wherever_the_buffer_ends() {
-    for length in [1, 100, 65_534, 65_535, 65_536, 65_537, 200_000] {
-        let long = "가".repeat(length);
-        let text = format!("{long}\r\n\nlast {long}");
-        let (mut lines, mut at) = (Vec::new(), Vec::new());
-        let reader = Text::Memory(text.clone());
-        let end = reader.lines(0..u64::MAX, |start, line| {
-            lines.push(line.to_string());
-            at.push(start);
-        });
-        assert_eq!(end.unwrap(), text.len() as u64);
-        assert_eq!(lines, [long.clone(), String::new(), format!("last {long}")]);
-        assert_eq!(reader.line(at[2]).unwrap(), lines[2]);
-        assert_eq!(reader.word(at[2] + 5).unwrap(), long);
-    }
-}
-
 #[test]
 fn plans_work_and_agree_with_a_slow_search() {
     let mut dice = Dice(7);
@@ -193,8 +168,7 @@ fn a_retracted_product_is_not_sold() {
 #[test]
 fn a_dearer_rival_helps_nobody() {
     let mut store = Store::new("examples/report.needs");
-    let document = store.read().unwrap();
-    let helped = |name: &str| crate::answer(document, "uses", name).unwrap().matches("weekly-report").count();
+    let mut helped = |name: &str| TOOL.ask(&mut store, "uses", name).unwrap().matches("weekly-report").count();
     assert_eq!((helped("cheap-ocr"), helped("pdf-reader")), (1, 0));
 }
 
@@ -205,60 +179,4 @@ fn a_long_chain_is_planned_fast() {
     let start = std::time::Instant::now();
     assert_eq!(plan(&document, &["t0".into()], &["t100000".into()]).unwrap().cost, 100_000);
     assert!(start.elapsed().as_secs() < 5);
-}
-
-#[test]
-fn agents_that_write_at_once_lose_nothing() {
-    let file = std::env::temp_dir().join(format!("needs-{}", std::process::id()));
-    let path = file.to_str().unwrap();
-    let write = |agent: usize| {
-        let mut store = Store::new(path);
-        (0..25).for_each(|i| store.add(&format!("need n{agent}-{i} by a{agent}")).unwrap());
-    };
-    std::thread::scope(|scope| (0..8).for_each(|agent| _ = scope.spawn(move || write(agent))));
-    let mut store = Store::new(path);
-    assert!(store.add("need n0-0 by thief").is_err());
-    assert!(store.add("need a by b\nretract n0-0 by a0").is_err());
-    assert_eq!(everything(Store::new(path).read().unwrap()).len(), 200);
-    std::fs::remove_file(&file).unwrap();
-}
-
-#[test]
-fn the_server_answers_whatever_it_is_sent() {
-    let ask = |message: &str| mcp::reply(&mut Store::new("examples/report.needs"), message);
-    let call = |name: &str, argument: &str| {
-        let reply = ask(&format!(
-            r#"{{"id":1,"method":"tools/call","params":{{"name":"{name}","arguments":{{"a":"{argument}"}}}}}}"#
-        ));
-        reply.unwrap()["result"].clone()
-    };
-    assert!(call("solve", "weekly-report")["content"][0]["text"].as_str().unwrap().contains(r#""cost":9"#));
-    assert_eq!(call("solve", "nothing")["isError"], true);
-    assert_eq!(call("rm", "x")["isError"], true);
-    for message in ["", "{", "[]", "null", r#"{"method":"ping"}"#, r#"{"id":1}"#, r#"{"id":1,"method":"tools/call"}"#] {
-        ask(message);
-    }
-}
-
-#[test]
-fn a_kept_document_is_the_same_as_one_read_afresh() {
-    let file = std::env::temp_dir().join(format!("needs-kept-{}", std::process::id()));
-    let path = file.to_str().unwrap();
-    let mut kept = Store::new(path);
-    // Lines added, a line cut short and finished later, history rewritten, a mistake, and its repair.
-    for text in [
-        "need a by x\n",
-        "need a by x\nneed b by x\n",
-        "need a by x\nneed b by x\nneed c by x",
-        "need a by x\nneed b by x\nneed c by xavier\n",
-        "need a by x\nretract a by x\n",
-        "need a by x\nretract a by x\nneed a by x\n",
-        "need a by x\nretract a by x\nneed d by x\n",
-        "",
-    ] {
-        std::fs::write(&file, text).unwrap();
-        let fresh = parse(text).map(|d| everything(&d)).ok();
-        assert_eq!(kept.read().map(everything).ok(), fresh, "{text}");
-    }
-    std::fs::remove_file(&file).unwrap();
 }
