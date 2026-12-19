@@ -30,7 +30,7 @@ impl Reach {
 }
 
 /// The products of a document, ready to search. It grows with the document.
-/// The names of products aren't in it, but their positions in the text.
+/// The names of products aren't in it, but where their lines start in the text.
 #[derive(Default)]
 pub struct Market {
     /// In the order of the text.
@@ -94,7 +94,7 @@ pub struct Voice<'a> {
 #[derive(Clone, Copy, Pod, Zeroable)]
 #[repr(C)]
 struct Product {
-    name: u32,
+    line: u32,
     /// [`RETRACTED`], if it is sold no more.
     cost: u32,
     /// Where its links begin: first what it takes, then what it gives.
@@ -205,8 +205,7 @@ impl Market {
     }
 
     /// Takes in a product, whose line starts at this position of the text, and gives its number.
-    pub fn add(&mut self, at: u64, line: &str, product: &Statement) -> u32 {
-        let name = at + (product.name.as_ptr() as usize - line.as_ptr() as usize) as u64;
+    pub fn add(&mut self, at: u64, product: &Statement) -> u32 {
         let number = self.products.len() as u32;
         let takes = self.links.len();
         for word in &product.takes {
@@ -224,8 +223,8 @@ impl Market {
             self.sources.push(number);
         }
         let cost = product.cost.unwrap_or(0) as u32;
-        let (name, takes, gives) = (name as u32, takes as u32, gives as u32);
-        self.products.push(Product { name, cost, takes, gives, score: 0, people: NONE });
+        let (line, takes, gives) = (at as u32, takes as u32, gives as u32);
+        self.products.push(Product { line, cost, takes, gives, score: 0, people: NONE });
         number
     }
 
@@ -237,7 +236,7 @@ impl Market {
 
     /// The number of the product whose line starts here.
     pub fn product(&self, at: u64) -> u32 {
-        self.products.partition_point(|product| u64::from(product.name) < at) as u32
+        self.products.partition_point(|product| u64::from(product.line) < at) as u32
     }
 
     /// Takes in, or takes back, what somebody says of the product whose line starts here. Only the
@@ -367,9 +366,9 @@ impl Market {
         self.linked(self.ends[thing as usize].taken)
     }
 
-    /// Where the name of a product stands in the text.
-    pub fn name_at(&self, product: u32) -> u64 {
-        self.products[product as usize].name.into()
+    /// Where the line of a product starts in the text.
+    pub fn line(&self, product: u32) -> u64 {
+        self.products[product as usize].line.into()
     }
 
     /// Whom a change of these products can concern: those who have something that can lead to them, and want
@@ -418,7 +417,8 @@ impl Market {
         let horizon = known.iter().map(|goal| best[goal].0).max().unwrap_or(0);
         let order = self.order(&best, known);
         let cost = order.iter().map(|at| u64::from(self.products[*at as usize].cost)).sum();
-        let name = |at: &u32| text.word(self.products[*at as usize].name.into()).unwrap_or_default();
+        let second = |line: String| line.split_whitespace().nth(1).map(str::to_string);
+        let name = |product: &u32| text.line(self.line(*product)).ok().and_then(second).unwrap_or_default();
         Ok(Plan { steps: order.iter().map(name).collect(), products: order, cost, horizon })
     }
 

@@ -20,8 +20,10 @@ use std::cmp::Reverse;
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::thread;
 
+use lines::events::{self, LONG_NAME, NAME};
 use lines::{Array, Part, Signer, Table, Text};
 
+use crate::ask::Known;
 use crate::demand::{Demand, Outcome};
 use crate::market::{Market, Plan, Voice};
 use crate::names::{EVIDENCE_RANK, KINDS, LEVELS};
@@ -291,8 +293,12 @@ impl Document {
 
     /// The cost of a product, even if it is retracted.
     fn cost(&self, product: u32) -> u64 {
-        let name = self.text.word(self.market.name_at(product)).unwrap_or_default();
-        self.get(&name, |s, _| s.cost).flatten().unwrap_or(0)
+        self.product(product, |s| s.cost).flatten().unwrap_or(0)
+    }
+
+    fn product<T>(&self, product: u32, look: impl FnOnce(&Statement) -> T) -> Option<T> {
+        let line = self.text.line(self.market.line(product)).ok()?;
+        Some(look(&parse_line(&line).ok()??))
     }
 
     /// The needs of somebody, the last one first: all that could be met when they were last settled, or so many
@@ -347,11 +353,15 @@ impl Document {
         self.market.plan(&self.text, need, |_| true)
     }
 
-    /// The same, with only some of the products.
-    pub fn plan_with(&self, need: &Statement, takes: impl Fn(&Statement) -> bool) -> Result<Plan, Vec<String>> {
+    /// The same, with only some of the products. What is known of each is kept for the next needs of the same person.
+    pub fn plan_with(
+        &self,
+        need: &Statement,
+        known: &Known,
+        takes: impl Fn(&Statement) -> bool,
+    ) -> Result<Plan, Vec<String>> {
         let takes = |product| {
-            let name = self.text.word(self.market.name_at(product)).unwrap_or_default();
-            self.get(&name, |s, _| takes(s)).unwrap_or(false)
+            *known.borrow_mut().entry(product).or_insert_with(|| self.product(product, &takes).unwrap_or(false))
         };
         self.market.plan(&self.text, need, takes)
     }
@@ -448,7 +458,7 @@ impl lines::Document for Document {
         }
         self.judge(&statement, line, at as u32, false);
         if statement.kind == "product" {
-            let product = self.market.add(at, line, &statement);
+            let product = self.market.add(at, &statement);
             self.demand.added(product);
         }
         let number = self.starts.len() as u32;
@@ -491,7 +501,9 @@ fn parse_line(text: &str) -> Result<Option<Statement<'_>>, String> {
     if kind != "retract" && !KINDS.contains(&kind) {
         return Err(format!("no kind {kind}: use {} or retract", KINDS.join(", ")));
     }
-    let name = name(words.next().ok_or("a name is missing")?)?;
+    // (what is bought has the name of the need and of the product in it, and what is said of it has that one)
+    let most = if ["need", "product"].contains(&kind) { NAME } else { LONG_NAME };
+    let name = events::name(words.next().ok_or("a name is missing")?, most)?;
     let mut statement = Statement { kind, name, text, ..Statement::default() };
     let mut section = "";
     // (as in `deals`, what follows a `#` is for whoever reads it)
@@ -513,7 +525,7 @@ fn parse_line(text: &str) -> Result<Option<Statement<'_>>, String> {
             let found = LEVELS.iter().position(|known| *known == level);
             statement.level = found.ok_or(format!("no level {level}: use {}", LEVELS.join(", ")))?;
         } else {
-            let word = self::name(word)?;
+            let word = events::name(word, if ["from", "about"].contains(&section) { LONG_NAME } else { NAME })?;
             match section {
                 "by" if statement.by.is_empty() => statement.by = word,
                 "from" => statement.from.push(word),
@@ -540,14 +552,6 @@ fn parse_line(text: &str) -> Result<Option<Statement<'_>>, String> {
         return Err("who says so? add `by NAME`".into());
     }
     Ok(Some(statement))
-}
-
-/// Names and things: letters, digits, dashes and dots.
-fn name(word: &str) -> Result<&str, String> {
-    if word.chars().all(|c| c.is_alphanumeric() || c == '-' || c == '.') {
-        return Ok(word);
-    }
-    Err(format!("{word} isn't a name: use letters, digits, `-` and `.`"))
 }
 
 fn number(digits: &str) -> Result<u64, String> {

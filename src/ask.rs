@@ -3,7 +3,9 @@
 
 use lines::{Question, Tool, Value, json};
 
+use std::cell::RefCell;
 use std::cmp::Ordering;
+use std::collections::HashMap;
 
 use crate::lang::{Changed, Document, Statement};
 use crate::names::LEVELS;
@@ -69,6 +71,9 @@ pub const TOOL: Tool<Document> = Tool {
 /// How much of a long answer is given.
 const SHOWN: usize = 50;
 
+/// How many things are named in an error.
+const LACKING: usize = 20;
+
 /// Shows `look` a statement of this kind, if it isn't retracted.
 fn get<T>(document: &Document, name: &str, kind: &str, look: impl FnOnce(&Statement) -> T) -> Result<T, String> {
     let found = document.get(name, |found, _| {
@@ -91,13 +96,16 @@ fn solve(document: &Document, name: &str) -> Result<Value, String> {
 }
 
 fn order(document: &Document, name: &str) -> Result<Value, String> {
-    Ok(offers(document, name, &Held::default(), |_, _, _| true)?.join("\n").into())
+    Ok(offers(document, name, &Held::default(), &Known::default(), |_| true)?.join("\n").into())
 }
 
 /// A name, and what to take instead if somebody else has it. Otherwise whoever is faster could keep others from speaking.
 pub fn names(name: &str) -> impl Iterator<Item = String> {
     std::iter::once(name.to_string()).chain((1..).map(move |i| format!("{name}.{i}")))
 }
+
+/// Which products can be offered now, by their numbers.
+pub type Known = RefCell<HashMap<u32, bool>>;
 
 /// What was bought for a need already.
 #[derive(Default)]
@@ -109,13 +117,14 @@ pub struct Held {
     pub cost: u64,
 }
 
-/// The products that meet a need, as offers to their makers, but for what is held. `can` says of a product, its maker and its cost whether
-/// the maker can take the offer now; one who can't is passed over.
+/// The products that meet a need, as offers to their makers, but for what is held. `can` says of a product whether its maker can take
+/// the offer now; one who can't is passed over. It is asked once for each, if `known` is the same for the needs of somebody.
 pub fn offers(
     document: &Document,
     name: &str,
     held: &Held,
-    can: impl Fn(&str, &str, u64) -> bool,
+    known: &Known,
+    can: impl Fn(&Statement) -> bool,
 ) -> Result<Vec<String>, String> {
     let (payer, budget, plan) = get(document, name, "need", |need| {
         let mut need = need.clone();
@@ -126,12 +135,12 @@ pub fn offers(
             if s.name.contains('.') {
                 return false;
             }
-            let cost = s.cost.unwrap_or(0);
-            cost == 0 || s.by == need.by || can(s.name, s.by, cost)
+            s.cost.is_none_or(|cost| cost == 0) || s.by == need.by || can(s)
         };
-        let plan = document.plan_with(&need, takes).map_err(|lacking| {
+        let plan = document.plan_with(&need, known, takes).map_err(|lacking| {
             let who = if document.plan(&need).is_ok() { "nobody who could take an offer now" } else { "nobody" };
-            format!("{who} makes {}", lacking.join(", "))
+            let more = if lacking.len() > LACKING { " and more" } else { "" };
+            format!("{who} makes {}{more}", lacking[..lacking.len().min(LACKING)].join(", "))
         })?;
         Ok::<_, String>((need.by.to_string(), need.budget, plan))
     })??;
