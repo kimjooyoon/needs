@@ -3,7 +3,7 @@ complaint slow-reports by mina "Writing the weekly report from PDF invoices take
 need weekly-report by scout from slow-reports has email wants report cost<=20 "A weekly report, written from the invoices in my mail"
 need tax-filing by scout from slow-reports has email wants tax-form "The same invoices, filed for tax"
 
-product mail-export by acme takes email gives pdf cost=1
+product mail-export by acme takes email gives pdf cost=2
 product pdf-reader by acme takes pdf gives table cost=9
 product cheap-ocr by bora takes pdf gives table cost=3
 product writer by chan takes table gives report chart cost=5

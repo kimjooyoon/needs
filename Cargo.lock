@@ -136,7 +136,7 @@ checksum = "65cd87c9a6d60536580b316ad985726104730a5151c99845f2490428ef91240a"
 [[package]]
 name = "lines"
 version = "0.1.0"
-source = "git+https://github.com/kimjooyoon/lines#280e6dae315b9d45daf333f33de276dca9afea23"
+source = "git+https://github.com/kimjooyoon/lines#3a8979f2fc6f572d639973d949bc8a6ad7145a55"
 dependencies = [
  "ed25519-dalek",
  "formal",

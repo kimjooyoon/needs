@@ -19,6 +19,12 @@ pub const TOOL: Tool<Document> = Tool {
             answer: solve,
         },
         Question {
+            name: "order",
+            argument: Some("need"),
+            help: "the same products, as offers to their makers: statements to `add` to a document of `deals`",
+            answer: order,
+        },
+        Question {
             name: "gaps",
             argument: None,
             help: "what no product can make, by how many needs wait for it",
@@ -65,6 +71,25 @@ fn solve(document: &Document, name: &str) -> Result<Value, String> {
         }
         Err(lacking) => json!({"need": name, "solved": false, "nobody_makes": lacking}),
     })
+}
+
+fn order(document: &Document, name: &str) -> Result<Value, String> {
+    let (payer, budget, plan) = get(document, name, "need", |need| {
+        let plan = document.plan(need).map_err(|lacking| format!("nobody makes {}", lacking.join(", ")))?;
+        Ok::<_, String>((need.by.to_string(), need.budget, plan))
+    })??;
+    if let Some(budget) = budget.filter(|budget| plan.cost > *budget) {
+        return Err(format!("this costs {}, and {payer} has {budget} for it", plan.cost));
+    }
+    let mut lines = vec![format!("# {name} of {payer}: {} products, cost {}", plan.steps.len(), plan.cost)];
+    for step in &plan.steps {
+        lines.push(get(document, step, "product", |product| match product.cost.unwrap_or(0) {
+            0 => format!("# {step} of {} costs nothing", product.by),
+            _ if product.by == payer => format!("# {step} is {payer}'s own"),
+            cost => format!("offer {name}.{step} {payer} {cost} {}", product.by),
+        })?);
+    }
+    Ok(lines.join("\n").into())
 }
 
 fn gaps(document: &Document, _: &str) -> Result<Value, String> {

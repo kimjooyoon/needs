@@ -7,7 +7,7 @@
 ```text
 complaint slow-reports by mina "주간 보고서를 만드는 데 하루가 걸린다"
 need weekly-report by scout from slow-reports has email wants report cost<=20
-product mail-export by acme takes email gives pdf cost=1
+product mail-export by acme takes email gives pdf cost=2
 product cheap-ocr by bora takes pdf gives table cost=3
 product writer by chan takes table gives report cost=5
 ```
@@ -17,6 +17,7 @@ product writer by chan takes table gives report cost=5
 | 질문 | 답 |
 |---|---|
 | `solve NEED` | 수요를 해결하는 상품의 조합과 비용 |
+| `order NEED` | 같은 조합을 [deals](https://github.com/kimjooyoon/deals) 문서에 바로 넣을 수 있는 보상 제안으로 |
 | `gaps` | 아무도 만들지 못하는 것과, 그것을 기다리는 수요 |
 | `uses PRODUCT` | 이 상품이 해결에 쓰이는 수요 |
 | `why NAME` | 근거가 된 문장과, 그에 대한 증거 |

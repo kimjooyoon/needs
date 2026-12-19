@@ -173,6 +173,22 @@ fn a_dearer_rival_helps_nobody() {
 }
 
 #[test]
+fn an_order_is_what_was_planned() {
+    let mut store = Store::<Document>::new("examples/report.needs");
+    let order = TOOL.ask(&mut store, "order", "weekly-report").unwrap();
+    let offers: Vec<&str> = order.lines().filter(|line| !line.starts_with('#')).collect();
+    assert_eq!(
+        offers,
+        [
+            "offer weekly-report.mail-export scout 2 acme",
+            "offer weekly-report.cheap-ocr scout 3 bora",
+            "offer weekly-report.writer scout 5 chan",
+        ]
+    );
+    assert!(TOOL.ask(&mut store, "order", "writer").is_err());
+}
+
+#[test]
 fn a_long_chain_is_planned_fast() {
     let step = |i: usize| format!("product p{i} by a takes t{i} gives t{} cost=1\n", i + 1);
     let document = parse(&(0..100_000).map(step).collect::<String>()).unwrap();
