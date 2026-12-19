@@ -2,6 +2,7 @@
 //! and only the new lines are parsed.
 
 use std::fs::{File, OpenOptions};
+use std::hash::{DefaultHasher, Hasher};
 use std::io::{Error, Write};
 use std::time::SystemTime;
 
@@ -18,10 +19,10 @@ struct State {
     document: Document,
     /// The length and the time of the file before it was read.
     stamp: (u64, SystemTime),
-    /// How much of the file is in the document, in bytes and lines, and their hash.
+    /// How much of the file is in the document, in bytes and lines, and a hash of it.
     length: u64,
     lines: usize,
-    hash: u64,
+    hash: DefaultHasher,
     /// Does the last line have an end?
     whole: bool,
 }
@@ -45,9 +46,13 @@ impl Store {
         let about = file.metadata()?;
         let stamp = (about.len(), about.modified()?);
         let text = Text::File(file);
+        let mut hash = DefaultHasher::new();
         let kept = match self.state.take() {
             Some(state) if state.stamp == stamp => return Ok(Ok(state)),
-            Some(state) if state.whole && text.hash(state.length)?.0 == state.hash => Some(state),
+            Some(state) if state.whole => {
+                text.hash(0..state.length, &mut hash)?;
+                Some(state).filter(|state| state.hash.finish() == hash.finish())
+            }
             _ => None,
         };
         let (mut document, from, mut lines) = match kept {
@@ -55,17 +60,20 @@ impl Store {
                 document.text = text;
                 (document, length, lines)
             }
-            None => (Document::new(text), 0, 0),
+            None => {
+                hash = DefaultHasher::new();
+                (Document::new(text), 0, 0)
+            }
         };
         let mut errors = Vec::new();
         let reader = Text::File(File::open(&self.file)?);
-        let length = reader.lines(from, |at, line| {
+        let length = reader.lines(from..u64::MAX, |at, line| {
             lines += 1;
             if let Err(error) = document.add(at, line) {
                 errors.push(format!("line {lines}: {error}"));
             }
         })?;
-        let (hash, last) = reader.hash(length)?;
+        let last = reader.hash(from..length, &mut hash)?;
         if errors.is_empty() {
             let whole = last.is_none_or(|last| last == b'\n');
             return Ok(Ok(State { document, stamp, length, lines, hash, whole }));

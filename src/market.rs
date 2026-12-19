@@ -14,7 +14,7 @@ use crate::table::Table;
 use crate::text::Text;
 
 /// The products of a document, ready to search. It grows with the document.
-/// Names aren't in it, but their positions in the text.
+/// The names of products aren't in it, but their positions in the text.
 #[derive(Default)]
 pub struct Market {
     /// In the order of the text.
@@ -22,8 +22,10 @@ pub struct Market {
     /// What the products take and give, each product's after those of the one before it.
     links: Vec<Link>,
     things: Table,
-    /// For each thing, where its name stands, and the last link by which a product takes it.
-    names: Vec<(u32, u32)>,
+    /// The names of all things, one after another.
+    names: String,
+    /// For each thing, where its name ends there, and the last link by which a product takes it.
+    ends: Vec<(u32, u32)>,
     /// The products that take nothing.
     sources: Vec<u32>,
 }
@@ -58,27 +60,27 @@ type Best = HashMap<u32, (u64, Option<u32>)>;
 
 impl Market {
     /// Takes in a product, whose line starts at this position of the text.
-    pub fn add(&mut self, text: &Text, at: u64, line: &str, product: &Statement) {
-        let place = |word: &str| (at + (word.as_ptr() as usize - line.as_ptr() as usize) as u64) as u32;
+    pub fn add(&mut self, at: u64, line: &str, product: &Statement) {
+        let name = at + (product.name.as_ptr() as usize - line.as_ptr() as usize) as u64;
         let number = self.products.len() as u32;
         let takes = self.links.len();
         for word in &product.takes {
-            let thing = self.number(text, word, place(word));
+            let thing = self.number(word);
             if !self.links[takes..].iter().any(|link| link.thing == thing) {
-                let next = std::mem::replace(&mut self.names[thing as usize].1, self.links.len() as u32);
+                let next = std::mem::replace(&mut self.ends[thing as usize].1, self.links.len() as u32);
                 self.links.push(Link { thing, next });
             }
         }
         let gives = self.links.len();
         for word in &product.gives {
-            let thing = self.number(text, word, place(word));
+            let thing = self.number(word);
             self.links.push(Link { thing, next: NONE });
         }
         if takes == gives {
             self.sources.push(number);
         }
         let cost = product.cost.unwrap_or(0) as u32;
-        self.products.push(Product { name: place(product.name), cost, takes: takes as u32, gives: gives as u32 });
+        self.products.push(Product { name: name as u32, cost, takes: takes as u32, gives: gives as u32 });
     }
 
     /// Sells the product whose line starts here no more.
@@ -88,15 +90,20 @@ impl Market {
     }
 
     /// The number of a thing, which is new if no product had it before.
-    fn number(&mut self, text: &Text, name: &str, place: u32) -> u32 {
-        self.find(text, name).unwrap_or_else(|| {
-            self.names.push((place, NONE));
+    fn number(&mut self, name: &str) -> u32 {
+        self.find(name).unwrap_or_else(|| {
+            self.names += name;
+            self.ends.push((self.names.len() as u32, NONE));
             self.things.push(name)
         })
     }
 
-    fn find(&self, text: &Text, name: &str) -> Option<u32> {
-        self.things.find(name, |thing| text.word(self.names[thing as usize].0.into()).is_ok_and(|word| word == name))
+    fn find(&self, name: &str) -> Option<u32> {
+        self.things.find(name, |thing| {
+            let end = self.ends[thing as usize].0 as usize;
+            let start = if thing == 0 { 0 } else { self.ends[thing as usize - 1].0 as usize };
+            self.names[start..end] == *name
+        })
     }
 
     fn takes(&self, product: u32) -> Range<usize> {
@@ -113,7 +120,7 @@ impl Market {
     fn takers(&self, thing: u32) -> impl Iterator<Item = u32> {
         let link = |at: u32| (at != NONE).then_some(at);
         let links =
-            std::iter::successors(link(self.names[thing as usize].1), move |at| link(self.links[*at as usize].next));
+            std::iter::successors(link(self.ends[thing as usize].1), move |at| link(self.links[*at as usize].next));
         let products = links.map(|at| self.products.partition_point(|product| product.takes <= at) as u32 - 1);
         products.filter(|product| self.products[*product as usize].cost != RETRACTED)
     }
@@ -124,9 +131,9 @@ impl Market {
     /// the cheapest of all.
     pub fn plan(&self, text: &Text, has: &[&str], wants: &[&str]) -> Result<Plan, Vec<String>> {
         let wanted: Vec<&str> = wants.iter().filter(|thing| !has.contains(thing)).copied().collect();
-        let goals: Vec<Option<u32>> = wanted.iter().map(|thing| self.find(text, thing)).collect();
+        let goals: Vec<Option<u32>> = wanted.iter().map(|thing| self.find(thing)).collect();
         let known: Vec<u32> = goals.iter().flatten().copied().collect();
-        let best = self.reach(has.iter().filter_map(|thing| self.find(text, thing)), &known);
+        let best = self.reach(has.iter().filter_map(|thing| self.find(thing)), &known);
         let lacking = wanted.iter().zip(&goals).filter(|(_, goal)| goal.is_none_or(|goal| !best.contains_key(&goal)));
         let lacking: Vec<String> = lacking.map(|(thing, _)| thing.to_string()).collect();
         if !lacking.is_empty() {

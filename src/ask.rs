@@ -66,26 +66,21 @@ fn solve(document: &Document, name: &str) -> Result<Value, String> {
     })
 }
 
-/// Shows `look` each need that isn't retracted.
-fn needs(document: &Document, mut look: impl FnMut(&Statement)) -> Result<(), String> {
-    document.each(|s, _| {
-        if s.kind == "need" && !s.retracted {
-            look(s);
-        }
-    })
-}
-
 fn gaps(document: &Document, _: &str) -> Result<Value, String> {
-    let (mut missing, mut too_dear) = (BTreeMap::<String, Vec<String>>::new(), Vec::new());
-    needs(document, |need| match document.plan(need) {
-        Err(lacking) => {
-            lacking.into_iter().for_each(|thing| missing.entry(thing).or_default().push(need.name.to_string()))
+    let unmet = document.plans(|need, plan| match plan {
+        Err(lacking) => Some((need.name.to_string(), Err(lacking))),
+        Ok(plan) => {
+            let budget = need.budget.filter(|budget| plan.cost > *budget)?;
+            Some((need.name.to_string(), Ok(json!({"need": need.name, "cost": plan.cost, "budget": budget}))))
         }
-        Ok(plan) if need.budget.is_some_and(|budget| plan.cost > budget) => {
-            too_dear.push(json!({"need": need.name, "cost": plan.cost, "budget": need.budget}));
-        }
-        Ok(_) => {}
     })?;
+    let (mut missing, mut too_dear) = (BTreeMap::<String, Vec<String>>::new(), Vec::new());
+    for (need, why) in unmet {
+        match why {
+            Err(lacking) => lacking.into_iter().for_each(|thing| missing.entry(thing).or_default().push(need.clone())),
+            Ok(dear) => too_dear.push(dear),
+        }
+    }
     let mut missing: Vec<_> = missing.into_iter().collect();
     missing.sort_by_key(|(_, needs)| std::cmp::Reverse(needs.len()));
     let missing: Vec<_> = missing.iter().map(|(thing, needs)| json!({"nobody_makes": thing, "needs": needs})).collect();
@@ -94,11 +89,8 @@ fn gaps(document: &Document, _: &str) -> Result<Value, String> {
 
 fn uses(document: &Document, name: &str) -> Result<Value, String> {
     get(document, name, "product", |_| ())?;
-    let mut helped = Vec::new();
-    needs(document, |need| {
-        if document.plan(need).is_ok_and(|plan| plan.steps.iter().any(|step| step == name)) {
-            helped.push(need.name.to_string());
-        }
+    let helped = document.plans(|need, plan| {
+        plan.is_ok_and(|plan| plan.steps.iter().any(|step| step == name)).then(|| need.name.to_string())
     })?;
     Ok(json!({"product": name, "helps": helped}))
 }
@@ -113,7 +105,7 @@ fn show(statement: &Statement, line: usize) -> Value {
 fn why(document: &Document, name: &str) -> Result<Value, String> {
     let line_of = |at: u64| -> Result<usize, String> {
         let mut line = 1;
-        document.text.lines(0, |start, _| line += usize::from(start < at)).map_err(|e| e.to_string())?;
+        document.text.lines(0..at, |_, _| line += 1).map_err(|e| e.to_string())?;
         Ok(line)
     };
     let mut shown: Vec<(String, Value)> = Vec::new();

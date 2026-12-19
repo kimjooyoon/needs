@@ -4,6 +4,7 @@
 use std::fs::File;
 use std::hash::{DefaultHasher, Hasher};
 use std::io::{Error, ErrorKind, Result};
+use std::ops::Range;
 use std::os::unix::fs::FileExt;
 
 pub enum Text {
@@ -32,14 +33,16 @@ impl Text {
         }
     }
 
-    /// Gives each line from this position on, with its own position, and returns where the text ends.
-    pub fn lines(&self, from: u64, mut each: impl FnMut(u64, &str)) -> Result<u64> {
-        let (mut buffer, mut held, mut at) = (vec![0; 1 << 16], 0, from);
+    /// Gives each line between these positions, with its own position, and returns where the last one ends.
+    pub fn lines(&self, between: Range<u64>, mut each: impl FnMut(u64, &str)) -> Result<u64> {
+        let (mut buffer, mut held, mut at) = (vec![0; 1 << 16], 0, between.start);
         loop {
             if held == buffer.len() {
                 buffer.resize(held * 2, 0);
             }
-            let read = self.read_at(&mut buffer[held..], at + held as u64)?;
+            let from = at + held as u64;
+            let room = (buffer.len() - held).min(between.end.saturating_sub(from).try_into().unwrap_or(usize::MAX));
+            let read = self.read_at(&mut buffer[held..held + room], from)?;
             let seen = held + read;
             let whole = match buffer[..seen].iter().rposition(|byte| *byte == b'\n') {
                 _ if read == 0 => seen,
@@ -78,11 +81,11 @@ impl Text {
         Ok(self.line(at)?.split([' ', '\t', '"', '\r']).next().unwrap_or("").to_string())
     }
 
-    /// A hash of the first `length` bytes, and the last one of them.
-    pub fn hash(&self, length: u64) -> Result<(u64, Option<u8>)> {
-        let (mut hasher, mut buffer, mut at, mut last) = (DefaultHasher::new(), vec![0; 1 << 16], 0, None);
-        while at < length {
-            let wanted = (length - at).min(buffer.len() as u64) as usize;
+    /// Adds the bytes between these positions to a hash, and returns the last one.
+    pub fn hash(&self, between: Range<u64>, hasher: &mut DefaultHasher) -> Result<Option<u8>> {
+        let (mut buffer, mut at, mut last) = (vec![0; 1 << 16], between.start, None);
+        while at < between.end {
+            let wanted = (between.end - at).min(buffer.len() as u64) as usize;
             let read = self.read_at(&mut buffer[..wanted], at)?;
             if read == 0 {
                 break;
@@ -91,6 +94,6 @@ impl Text {
             last = Some(buffer[read - 1]);
             at += read as u64;
         }
-        Ok((hasher.finish(), last))
+        Ok(last)
     }
 }

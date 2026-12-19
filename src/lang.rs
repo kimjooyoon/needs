@@ -10,6 +10,8 @@
 //! retracted by a later one.
 
 use std::collections::HashSet;
+use std::ops::Range;
+use std::thread;
 
 use crate::market::{Market, Plan};
 use crate::names::{KINDS, LEVELS};
@@ -67,20 +69,51 @@ impl Document {
     }
 
     /// Shows every statement to `look`, with the number of its line.
-    pub fn each(&self, mut look: impl FnMut(&Statement, usize)) -> Result<(), String> {
-        let (mut line_number, mut number) = (0, 0);
-        let end = self.text.lines(0, |_, line| {
+    pub fn each(&self, look: impl FnMut(&Statement, usize)) -> Result<(), String> {
+        self.part(0..self.starts.len(), 0, look)
+    }
+
+    /// Shows the statements with these numbers to `look`, and counts lines from the position `from`.
+    fn part(&self, numbers: Range<usize>, from: u64, mut look: impl FnMut(&Statement, usize)) -> Result<(), String> {
+        let end = self.starts.get(numbers.end).map_or(u64::MAX, |start| (*start).into());
+        let (mut line_number, mut number) = (0, numbers.start);
+        let read = self.text.lines(from..end, |_, line| {
             line_number += 1;
-            if number < self.starts.len() as u32
+            if number < self.starts.len()
                 && let Ok(Some(mut statement)) = parse_line(line)
                 && statement.kind != "retract"
             {
-                statement.retracted = self.retracted.contains(&number);
+                statement.retracted = self.retracted.contains(&(number as u32));
                 number += 1;
                 look(&statement, line_number);
             }
         });
-        end.map(|_| ()).map_err(|e| e.to_string())
+        read.map(|_| ()).map_err(|e| e.to_string())
+    }
+
+    /// Plans for every need that isn't retracted, side by side, and gives what `look` makes of them, in order.
+    pub fn plans<T: Send>(
+        &self,
+        look: impl Fn(&Statement, Result<Plan, Vec<String>>) -> Option<T> + Sync,
+    ) -> Result<Vec<T>, String> {
+        let workers = thread::available_parallelism().map_or(1, |n| n.get());
+        let share = self.starts.len().div_ceil(workers).max(1);
+        let work = |start: usize| {
+            let mut made = Vec::new();
+            let numbers = start..(start + share).min(self.starts.len());
+            self.part(numbers, self.starts[start].into(), |s, _| {
+                if s.kind == "need" && !s.retracted {
+                    made.extend(look(s, self.plan(s)));
+                }
+            })?;
+            Ok(made)
+        };
+        let parts: Vec<Result<Vec<T>, String>> = thread::scope(|scope| {
+            let starts = (0..self.starts.len()).step_by(share);
+            let running: Vec<_> = starts.map(|start| scope.spawn(move || work(start))).collect();
+            running.into_iter().map(|part| part.join().expect("no panic")).collect()
+        });
+        Ok(parts.into_iter().collect::<Result<Vec<_>, _>>()?.into_iter().flatten().collect())
     }
 
     /// The products that meet a need, or else the things that nobody makes.
@@ -121,7 +154,7 @@ impl Document {
             return Ok(());
         }
         if statement.kind == "product" {
-            self.market.add(&self.text, at, line, &statement);
+            self.market.add(at, line, &statement);
         }
         self.names.push(statement.name);
         self.starts.push(at as u32);

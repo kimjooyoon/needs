@@ -12,7 +12,7 @@ fn parse(text: &str) -> Result<Document, String> {
     let mut document = Document::new(Text::Memory(text.into()));
     let mut result = Ok(());
     let lines = Text::Memory(text.into());
-    _ = lines.lines(0, |at, line| result = result.clone().and_then(|()| document.add(at, line)));
+    _ = lines.lines(0..u64::MAX, |at, line| result = result.clone().and_then(|()| document.add(at, line)));
     result.map(|()| document)
 }
 
@@ -107,7 +107,7 @@ fn lines_are_whole_wherever_the_buffer_ends() {
         let text = format!("{long}\r\n\nlast {long}");
         let (mut lines, mut at) = (Vec::new(), Vec::new());
         let reader = Text::Memory(text.clone());
-        let end = reader.lines(0, |start, line| {
+        let end = reader.lines(0..u64::MAX, |start, line| {
             lines.push(line.to_string());
             at.push(start);
         });
