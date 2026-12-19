@@ -8,7 +8,7 @@
 //!
 //! A need with `liked=N` takes only products that N more people speak for than against. A person
 //! speaks for a product by evidence about it that is at least `executed`, and against it by a
-//! complaint about it; their last word counts, and that of its maker doesn't. This is asked when a need is solved or
+//! complaint about it; their last word counts, unless they take it back, and that of its maker doesn't. This is asked when a need is solved or
 //! ordered, not to find out what is missing: a new product wouldn't be liked yet.
 //! Nobody's needs are met by a product that they speak against themselves.
 //!
@@ -26,7 +26,7 @@ use lines::{Array, Part, Signer, Table, Text};
 
 use crate::ask::Known;
 use crate::demand::{Demand, Outcome};
-use crate::market::{Market, Plan, Voice};
+use crate::market::{Market, Plan};
 use crate::names::{EVIDENCE_RANK, KINDS, LEVELS};
 
 #[derive(Debug, Default, Clone, PartialEq)]
@@ -305,43 +305,47 @@ impl Document {
     }
 
     /// Takes in, or takes back, what a statement says of products.
-    fn judge(&mut self, statement: &Statement, line: &str, at: u32, take_back: bool) {
+    fn judge(&mut self, statement: &Statement, at: u32, take_back: bool) {
         let good = match statement.kind {
             "evidence" if statement.level >= EVIDENCE_RANK as usize => true,
             "complaint" => false,
             _ => return,
         };
-        let who = statement.by;
-        let who_at = at + (who.as_ptr() as usize - line.as_ptr() as usize) as u32;
         for name in &statement.about {
             let judged = |target: &Statement, line| (target.kind == "product" && target.by != statement.by, line);
             if let Some((true, product)) = self.get(name, judged) {
-                self.demand.judged(self.market.product(product), who);
-                self.market.judge(&self.text, product, &Voice { who, who_at, at, good }, take_back);
+                let product = self.market.product(product);
+                self.demand.judged(product, statement.by);
+                self.market.judge(product, statement.by, (at, good), take_back);
             }
         }
     }
 
-    /// What somebody said last of this product: 1 if it was good, -1 if not.
-    pub fn says(&self, who: &str, product: &str) -> i32 {
-        self.get(product, |_, at| at).map_or(0, |at| self.market.says(&self.text, who, at))
+    /// Does somebody speak for this product, or against it?
+    pub fn says(&self, who: &str, product: &str) -> Option<bool> {
+        self.market.says(who, self.market.product(self.get(product, |_, at| at)?))
     }
 
     /// How many people speak against this product.
-    pub fn against(&self, product: &str) -> usize {
-        self.get(product, |_, at| at).map_or(0, |at| self.market.against(self.market.product(at)))
+    pub fn against(&self, product: &str) -> u32 {
+        self.get(product, |_, at| at).map_or(0, |at| self.market.people(self.market.product(at))[0])
     }
 
     /// The products that meet a need, or else the things that nobody makes.
     pub fn plan(&self, need: &Statement) -> Result<Plan, Vec<String>> {
-        let is_liked = |product| need.liked.is_none_or(|least| self.market.score(product) >= least as i64);
+        let is_liked = |product| need.liked.is_none_or(|least| self.said(product) >= least as i64);
         self.market.plan(&self.text, need, is_liked)
     }
 
     /// How liked a product is: what `praise` says, or else how many more people speak for it than against it. It can stop to
     /// count when it has `enough`.
     pub fn score(&self, product: u32, enough: i64, praise: impl Fn(&Statement, i64) -> Option<i64>) -> i64 {
-        self.product(product, |s| praise(s, enough)).flatten().unwrap_or_else(|| self.market.score(product))
+        self.product(product, |s| praise(s, enough)).flatten().unwrap_or_else(|| self.said(product))
+    }
+
+    fn said(&self, product: u32) -> i64 {
+        let [against, for_it] = self.market.people(product).map(i64::from);
+        for_it - against
     }
 
     /// The same, with only some of the products, and with other praise. What is known of each product is kept for the next
@@ -451,11 +455,11 @@ impl lines::Document for Document {
                     self.market.retract(at);
                     self.demand.retracted(self.market.product(at));
                 }
-                self.judge(&target, &target_line, self.starts[number as usize], true);
+                self.judge(&target, self.starts[number as usize], true);
             }
             return Ok(());
         }
-        self.judge(&statement, line, at as u32, false);
+        self.judge(&statement, at as u32, false);
         if statement.kind == "product" {
             let product = self.market.add(at, &statement);
             self.demand.added(product);

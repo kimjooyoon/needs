@@ -10,7 +10,7 @@ use std::collections::{BinaryHeap, HashMap, HashSet};
 use std::ops::Range;
 
 use bytemuck::{Pod, Zeroable};
-use lines::{Array, Part, Table, Text};
+use lines::{Array, Map, Part, Table, Text};
 
 use crate::lang::Statement;
 
@@ -43,10 +43,8 @@ pub struct Market {
     ends: Array<Thing>,
     /// The products that take nothing.
     sources: Array<u32>,
-    /// Who said something of a product. There is an entry for each person and product.
-    judges: Table,
-    people: Array<Person>,
-    voices: Array<Said>,
+    /// The last thing that somebody said of a product, under `PRODUCT WHO`: where, and whether it was for it.
+    said: Map<(u32, bool)>,
 }
 
 #[derive(Clone, Copy, Pod, Zeroable)]
@@ -61,38 +59,6 @@ struct Thing {
 
 #[derive(Clone, Copy, Pod, Zeroable)]
 #[repr(C)]
-struct Person {
-    product: u32,
-    /// Where the person's name stands in the text.
-    name: u32,
-    /// The last thing that they said of the product, or [`NONE`].
-    said: u32,
-    /// Another one who said something of it, or [`NONE`].
-    next: u32,
-}
-
-#[derive(Clone, Copy, Pod, Zeroable)]
-#[repr(C)]
-struct Said {
-    /// The position of the statement.
-    at: u32,
-    /// 1 for the product, -1 against it, and 0 if it was taken back.
-    worth: i32,
-    /// What the same person said before, or [`NONE`].
-    before: u32,
-}
-
-/// What a statement says of a product.
-pub struct Voice<'a> {
-    pub who: &'a str,
-    /// The positions of that name and of the statement.
-    pub who_at: u32,
-    pub at: u32,
-    pub good: bool,
-}
-
-#[derive(Clone, Copy, Pod, Zeroable)]
-#[repr(C)]
 struct Product {
     line: u32,
     /// [`RETRACTED`], if it is sold no more.
@@ -100,8 +66,8 @@ struct Product {
     /// Where its links begin: first what it takes, then what it gives.
     takes: u32,
     gives: u32,
-    /// The last one who said something of it, or [`NONE`].
-    people: u32,
+    /// How many people speak against it, and for it.
+    people: [u32; 2],
 }
 
 #[derive(Clone, Copy, Pod, Zeroable)]
@@ -161,8 +127,8 @@ impl Walk<'_> {
                 if product.cost == RETRACTED {
                     continue;
                 }
-                if product.people != NONE {
-                    return None; // It depends on who said what.
+                if product.people[0] > 0 {
+                    return None; // It depends on who speaks against it.
                 }
                 for link in market.links.slice(market.gives(number)) {
                     get(&mut self.things, &mut self.seen, self.round, link.thing);
@@ -197,8 +163,8 @@ impl Market {
 
     pub fn parts(&mut self) -> Vec<&mut dyn Part> {
         let mut parts: Vec<&mut dyn Part> = vec![&mut self.products, &mut self.links, &mut self.names, &mut self.ends];
-        parts.extend([&mut self.sources as &mut dyn Part, &mut self.people, &mut self.voices]);
-        parts.extend(self.things.parts().into_iter().chain(self.judges.parts()));
+        parts.extend([&mut self.sources as &mut dyn Part]);
+        parts.extend(self.things.parts().into_iter().chain(self.said.parts()));
         parts
     }
 
@@ -222,7 +188,7 @@ impl Market {
         }
         let cost = product.cost.unwrap_or(0) as u32;
         let (line, takes, gives) = (at as u32, takes as u32, gives as u32);
-        self.products.push(Product { line, cost, takes, gives, people: NONE });
+        self.products.push(Product { line, cost, takes, gives, people: [0; 2] });
         number
     }
 
@@ -237,81 +203,34 @@ impl Market {
         self.products.partition_point(|product| u64::from(product.line) < at) as u32
     }
 
-    /// Takes in, or takes back, what somebody says of the product whose line starts here. Only the
-    /// last thing that they say counts.
-    pub fn judge(&mut self, text: &Text, product: u64, voice: &Voice, take_back: bool) {
-        let product = self.product(product);
-        let key = format!("{product} {}", voice.who);
-        let person = self.find_person(text, product, voice.who, &key).unwrap_or_else(|| {
-            let next = std::mem::replace(&mut self.products[product as usize].people, self.people.len() as u32);
-            self.people.push(Person { product, name: voice.who_at, said: NONE, next });
-            self.judges.push(&key)
+    /// Takes in, or takes back, what somebody says of a product. Only the last thing that they say counts, and whoever
+    /// takes that back says nothing.
+    pub fn judge(&mut self, product: u32, who: &str, says: (u32, bool), take_back: bool) {
+        let people = &mut self.products[product as usize].people;
+        self.said.update(format!("{product} {who}").into(), |last| {
+            if take_back && *last != Some(says) {
+                return;
+            }
+            last.iter().for_each(|last| people[usize::from(last.1)] -= 1);
+            *last = (!take_back).then_some(says);
+            last.iter().for_each(|last| people[usize::from(last.1)] += 1);
         });
-        let last = self.people[person as usize].said;
-        if take_back {
-            let mut said = last;
-            while said != NONE && self.voices[said as usize].at != voice.at {
-                said = self.voices[said as usize].before;
-            }
-            if said != NONE {
-                self.voices[said as usize].worth = 0;
-            }
-        } else {
-            self.people[person as usize].said = self.voices.len() as u32;
-            self.voices.push(Said { at: voice.at, worth: if voice.good { 1 } else { -1 }, before: last });
-        }
     }
 
-    /// What the last of these that wasn't taken back is worth.
-    fn worth(&self, mut said: u32) -> i32 {
-        while said != NONE {
-            let Said { worth, before, .. } = self.voices[said as usize];
-            if worth != 0 {
-                return worth;
-            }
-            said = before;
-        }
-        0
+    /// Does somebody speak for this product, or against it?
+    pub fn says(&self, who: &str, product: u32) -> Option<bool> {
+        self.said.get(&format!("{product} {who}")).map(|said| said.1)
     }
 
-    /// What somebody said last of the product whose line starts here: 1 if it was good, -1 if not.
-    pub fn says(&self, text: &Text, who: &str, product: u64) -> i32 {
-        self.person(text, self.product(product), who).map_or(0, |said| self.worth(said))
-    }
-
-    /// How many more people speak for a product than against it.
-    pub fn score(&self, product: u32) -> i64 {
-        self.judges_of(product).map(|person| i64::from(self.worth(person.said))).sum()
-    }
-
-    pub fn against(&self, product: u32) -> usize {
-        self.judges_of(product).filter(|person| self.worth(person.said) < 0).count()
-    }
-
-    /// All who said something of a product.
-    fn judges_of(&self, product: u32) -> impl Iterator<Item = Person> {
-        let people = |at: u32| (at != NONE).then(|| self.people[at as usize]);
-        let first = people(self.products[product as usize].people);
-        std::iter::successors(first, move |person| people(person.next))
+    /// How many people speak against a product, and for it.
+    pub fn people(&self, product: u32) -> [u32; 2] {
+        self.products[product as usize].people
     }
 
     /// Is it sold, and not one that the buyer speaks against?
-    fn fits(&self, text: &Text, number: u32, need: &Statement) -> bool {
+    fn fits(&self, number: u32, need: &Statement) -> bool {
         let product = self.products[number as usize];
-        product.cost != RETRACTED
-            && (product.people == NONE || self.person(text, number, need.by).is_none_or(|said| self.worth(said) >= 0))
-    }
-
-    /// The last thing that somebody said of a product.
-    fn person(&self, text: &Text, product: u32, who: &str) -> Option<u32> {
-        self.find_person(text, product, who, &format!("{product} {who}")).map(|at| self.people[at as usize].said)
-    }
-
-    fn find_person(&self, text: &Text, product: u32, who: &str, key: &str) -> Option<u32> {
-        self.judges.find(key, |person| {
-            let Person { product: judged, name, .. } = self.people[person as usize];
-            judged == product && text.word(name.into()).is_ok_and(|name| name == who)
-        })
+        product.cost != RETRACTED && (product.people[0] == 0 || self.says(need.by, number) != Some(false))
     }
 
     /// More than anything, if it is sold no more.
@@ -403,7 +322,7 @@ impl Market {
         let goals: Vec<Option<u32>> = wanted.iter().map(|thing| self.find(thing).filter(made)).collect();
         let known: Vec<u32> = goals.iter().flatten().copied().collect();
         let best = self.reach(has.iter().filter_map(|thing| self.find(thing)), &known, |product| {
-            self.fits(text, product, need) && takes(product)
+            self.fits(product, need) && takes(product)
         });
         let lacking = wanted.iter().zip(&goals).filter(|(_, goal)| goal.is_none_or(|goal| !best.contains_key(&goal)));
         let lacking: Vec<String> = lacking.map(|(thing, _)| thing.to_string()).collect();

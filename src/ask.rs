@@ -113,7 +113,7 @@ pub fn offers(
     }
     let mut lines = vec![format!("# {name} of {payer}: {} products, cost {}", plan.steps.len(), plan.cost)];
     for step in &plan.steps {
-        let is_known = || document.says(&payer, step) > 0;
+        let is_known = || document.says(&payer, step) == Some(true);
         lines.push(get(document, step, "product", |product| match product.cost.unwrap_or(0) {
             _ if product.by == payer => format!("# {step} is {payer}'s own"),
             0 if is_known() => format!("# {step} of {} costs nothing", product.by),

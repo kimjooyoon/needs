@@ -313,8 +313,8 @@ fn only_what_is_liked_is_bought() {
             said.push((product, who.into(), worth, false));
         }
         let score = |product: usize| -> i64 {
-            let last = |who: &str| said.iter().rev().find(|s| s.0 == product && s.1 == who && s.2 != 0 && !s.3);
-            ["ann", "bob", "eve"].iter().filter_map(|who| last(who)).map(|s| s.2).sum()
+            let last = |who: &str| said.iter().rev().find(|s| s.0 == product && s.1 == who && s.2 != 0);
+            ["ann", "bob", "eve"].iter().filter_map(|who| last(who)).filter(|s| !s.3).map(|s| s.2).sum()
         };
         let least = dice.roll(3);
         let liked: String = market
@@ -600,7 +600,7 @@ retract old by joe
     std::fs::remove_file(&file).unwrap();
 }
 
-/// The last thing that somebody said counts, until they take it back. Who uses this can know better how liked something is.
+/// The last thing that somebody said counts, and whoever takes that back says nothing. Who uses this can know better how liked something is.
 #[test]
 fn the_last_word_counts() {
     let said = "product p by mal gives x cost=3\nevidence a by u1 about p level=purchased\n\
@@ -613,13 +613,16 @@ fn the_last_word_counts() {
         assert!(praise.is_some() || order == document.get("n", |need, _| document.plan(need).is_ok()).unwrap());
         order
     };
-    for (praise, score) in [(None, 2), (Some(1), 1), (Some(0), 0)] {
+    for (praise, score) in [(None, 1), (Some(1), 1), (Some(0), 0)] {
         assert!(is_bought("", score, praise) && !is_bought("", score + 1, praise), "{praise:?}");
     }
     assert!(!is_bought("", 0, Some(-1)));
     let broken = "complaint f by u1 about p\nretract d by u4\n";
     assert!(!is_bought(broken, 0, None) && is_bought(broken, 0, Some(0)));
     let document = parse(&format!("{said}retract a by u1\n")).unwrap();
-    assert_eq!(["u1", "u2", "u3", "u4", "u5"].map(|who| document.says(who, "p")), [0, 1, -1, 1, 0]);
+    assert_eq!(
+        ["u1", "u2", "u3", "u4", "u5"].map(|who| document.says(who, "p")),
+        [None, Some(true), Some(false), None, None]
+    );
     assert_eq!((document.against("p"), document.against("q")), (1, 0));
 }
