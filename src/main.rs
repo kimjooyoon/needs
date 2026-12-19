@@ -4,6 +4,8 @@ mod ask;
 mod lang;
 mod market;
 mod mcp;
+#[rustfmt::skip]
+mod names;
 #[cfg(test)]
 mod tests;
 

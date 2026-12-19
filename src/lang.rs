@@ -11,27 +11,7 @@
 
 use std::collections::HashMap;
 
-pub const KINDS: [&str; 16] = [
-    "context",
-    "resource",
-    "state",
-    "complaint",
-    "problem",
-    "hypothesis",
-    "need",
-    "goal",
-    "capability",
-    "constraint",
-    "recommendation",
-    "product",
-    "evidence",
-    "price",
-    "provenance",
-    "diff",
-];
-
-/// How much is known about a statement, from least to most.
-pub const LEVELS: [&str; 6] = ["claimed", "observed", "hypothesized", "confirmed", "executed", "purchased"];
+use crate::names::{KINDS, LEVELS};
 
 #[derive(Debug, Default, Clone, PartialEq)]
 pub struct Statement {

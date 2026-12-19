@@ -5,8 +5,9 @@ use std::collections::BTreeMap;
 
 use serde_json::{Value, json};
 
-use crate::lang::{Document, LEVELS, Statement};
+use crate::lang::{Document, Statement};
 use crate::market::Market;
+use crate::names::LEVELS;
 
 pub struct Question {
     pub name: &'static str,

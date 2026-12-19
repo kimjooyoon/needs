@@ -1,0 +1,12 @@
+attack spec/antt/src/Language.antt: take a complaint for evidence
+- level = claimed }
++ level = executed }
+attack spec/antt/src/Graph.antt: forget the past when something is added
+- record_event e log = e ∷ log
++ record_event e log = e ∷ []
+attack src/names.rs: add a kind that the language doesn't have
+- "diff"
++ "rumor"
+attack spec/antt/src/Language.antt: add a kind but not to the program
+-   diff : Kind
++   rumor : Kind

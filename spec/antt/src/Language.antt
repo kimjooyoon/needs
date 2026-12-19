@@ -1,0 +1,61 @@
+-- What the Needs Language talks about, and how much is known about each statement.
+--@rust src/names.rs
+
+from Prim.Native.Nat use ℕ
+from native.Bool use leb
+from std.Bool use Bool, false
+from std.Path use refl, ◌≡◌
+
+-- What a statement can be about.
+pub data Kind : Type 0 where
+  context : Kind
+  resource : Kind
+  state : Kind
+  complaint : Kind
+  problem : Kind
+  hypothesis : Kind
+  need : Kind
+  goal : Kind
+  capability : Kind
+  constraint : Kind
+  recommendation : Kind
+  product : Kind
+  evidence : Kind
+  price : Kind
+  provenance : Kind
+  diff : Kind
+
+-- How much is known about a statement, from least to most.
+pub data Level : Type 0 where
+  claimed : Level
+  observed : Level
+  hypothesized : Level
+  confirmed : Level
+  executed : Level
+  purchased : Level
+
+abbrev pub rank : Level → ℕ
+rank claimed = 0
+rank observed = 1
+rank hypothesized = 2
+rank confirmed = 3
+rank executed = 4
+rank purchased = 5
+
+-- Every statement carries its level, so a guess can be written down
+-- but can't pass for evidence.
+pub record Statement : Type 0 where
+  pub kind : Kind
+  pub subject : ℕ
+  pub level : Level
+
+abbrev pub is_evidence : Statement → Bool
+is_evidence s = leb 4 (rank s.level)
+
+-- A complaint needs no goal, solution or proof to be well formed.
+unfoldable pub complain : ℕ → Statement
+complain who = record { kind = complaint; subject = who; level = claimed }
+
+pub complaint_is_not_evidence : (who : ℕ) → is_evidence (complain who) ≡ false
+unfolding complain
+complaint_is_not_evidence who = refl

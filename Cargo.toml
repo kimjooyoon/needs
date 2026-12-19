@@ -3,8 +3,14 @@ name = "needs"
 version = "0.1.0"
 edition = "2024"
 publish = false
+default-run = "needs"
+
+[[bin]]
+name = "formal"
+path = "tools/formal.rs"
 
 [dependencies]
+formal = { git = "https://github.com/kimjooyoon/formal" }
 serde_json = "1"
 
 [profile.release]

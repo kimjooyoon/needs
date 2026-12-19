@@ -1,0 +1,28 @@
+-- A document only grows: wrong knowledge is retracted, not erased.
+
+from Prim.Native.Nat use ℕ
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Path use ap, refl, ◌≡◌
+from needs.Language use Statement
+
+pub data Event : Type 0 where
+  assert : Statement → Event
+  -- Retracts the event at this position of the log.
+  retract : ℕ → Event
+
+-- The newest event comes first.
+abbrev pub Log : Type 0
+Log = List Event
+
+-- The only way to change a log.
+abbrev pub record_event : Event → Log → Log
+record_event e log = e ∷ log
+
+abbrev pub record_all : List Event → Log → Log
+record_all [] log = log
+record_all (e ∷ es) log = record_event e (record_all es log)
+
+-- Whatever happens later, the old log is still there, in full, at the end.
+pub history_is_kept : (es : List Event) (log : Log) → record_all es log ≡ es ++ log
+history_is_kept [] log = refl
+history_is_kept (e ∷ es) log = ap (λ rest. e ∷ rest) (history_is_kept es log)
