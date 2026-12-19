@@ -581,3 +581,43 @@ fn number(digits: &str) -> Result<u64, String> {
     // (small enough that sums of costs can't overflow)
     digits.parse().ok().filter(|n| *n <= 1_000_000_000).ok_or(format!("{digits} isn't a whole number up to 1000000000"))
 }
+
+#[test]
+fn sparse_changes_match_fresh_plans() {
+    use lines::Document as _;
+    let mut text: String = (0..256).map(|i| format!("need n{i} by ann wants other\n")).collect();
+    text += "need a by ann wants x y\nneed b by bob wants y cost<=3\n";
+    let mut doc = Document::new(Text::Memory(text.clone()));
+    let mut at = 0;
+    for line in text.lines() {
+        doc.add(at, line).unwrap();
+        at += line.len() as u64 + 1;
+    }
+    doc.prepare("gaps").unwrap();
+    for line in [
+        "product p by cy takes x gives y cost=2",
+        "product loop by cy takes y gives x cost=1",
+        "product source by cy gives x cost=2",
+        "complaint bad by ann about p level=executed",
+        "retract bad by ann",
+        "retract source by cy",
+        "product alt by cy gives y cost=1",
+        "retract p by cy",
+    ] {
+        let at = text.len() as u64;
+        text += &format!("{line}\n");
+        *doc.text() = Text::Memory(text.clone());
+        doc.add(at, line).unwrap();
+        doc.prepare("gaps").unwrap();
+        let mut fresh = Document::new(Text::Memory(text.clone()));
+        let mut offset = 0;
+        for statement in text.lines() {
+            fresh.add(offset, statement).unwrap();
+            offset += statement.len() as u64 + 1;
+        }
+        fresh.prepare("gaps").unwrap();
+        for i in 0..doc.demand.len() {
+            assert_eq!(doc.demand.known(i), fresh.demand.known(i), "{i} after {line}");
+        }
+    }
+}

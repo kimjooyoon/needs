@@ -4,7 +4,7 @@
 use std::collections::HashSet;
 
 use bytemuck::{Pod, Zeroable};
-use lines::{Array, Part};
+use lines::{Array, Part, Whole};
 
 use crate::market::Reach;
 
@@ -18,6 +18,14 @@ pub struct Demand {
     links: Array<Link>,
     /// What became of products since the last time.
     changed: Array<Change>,
+    /// For each wanted thing, the head and length of its chain of needs.
+    wanted: Array<[u32; 2]>,
+    requests: Array<Link>,
+    /// New needs form a suffix. Older ones without an outcome are kept separately.
+    settled: Whole<usize>,
+    pending: Array<u32>,
+    /// Links left behind by replaced plans.
+    stale: Whole<usize>,
 }
 
 #[derive(Clone, Copy, Pod, Zeroable)]
@@ -41,29 +49,39 @@ struct Need {
     number: u32,
     has: u32,
     wants: u32,
-    /// What came out: the last of the things that it lacks, or one of these numbers.
+    /// The outcome tag, plus SINGLE when the value fits here.
     outcome: u32,
-    /// The last of the products in its plan, if there is one.
-    buys: u32,
+    /// One product or missing thing, or the head of its chain.
+    plan: u32,
     /// A hash of who needs it.
     by: u32,
     /// What the dearest of the things cost that it wants. A product that costs more changes nothing for it.
     horizon: u32,
 }
 
-const UNKNOWN: u32 = u32::MAX;
-const SOLVED: u32 = u32::MAX - 1;
-const TOO_DEAR: u32 = u32::MAX - 2;
+const END: u32 = u32::MAX;
+const UNKNOWN: u32 = 0;
+const SOLVED: u32 = 1;
+const TOO_DEAR: u32 = 2;
+const LACKS: u32 = 3;
+const SINGLE: u32 = 4;
+
+impl Need {
+    fn kind(self) -> u32 {
+        self.outcome & !SINGLE
+    }
+}
 
 #[derive(Clone, Copy, Pod, Zeroable)]
 #[repr(C)]
 struct Link {
     /// A thing, or a product.
     number: u32,
-    /// Another one of the same chain, or [`SOLVED`], its end.
+    /// Another one of the same chain, or [`END`], its end.
     next: u32,
 }
 
+#[cfg_attr(test, derive(Debug, PartialEq))]
 pub enum Outcome {
     /// With the products to buy.
     Solved(Vec<u32>),
@@ -78,20 +96,40 @@ fn hash(who: &str) -> u32 {
 
 impl Demand {
     pub fn parts(&mut self) -> Vec<&mut dyn Part> {
-        vec![&mut self.needs, &mut self.things, &mut self.links, &mut self.changed]
+        vec![
+            &mut self.needs,
+            &mut self.things,
+            &mut self.links,
+            &mut self.changed,
+            &mut self.wanted,
+            &mut self.requests,
+            &mut self.settled,
+            &mut self.pending,
+            &mut self.stale,
+        ]
     }
 
     pub fn add(&mut self, number: u32, by: &str, has: &[u32], wants: &[u32]) {
         let at = self.things.len() as u32;
         self.things.extend(has);
         self.things.extend(wants);
+        let need = self.needs.len() as u32;
+        for &thing in wants {
+            let index = thing as usize;
+            while self.wanted.len() <= index {
+                self.wanted.push([END, 0]);
+            }
+            let [next, count] = self.wanted[index];
+            self.wanted[index] = [self.requests.len() as u32, count + 1];
+            self.requests.push(Link { number: need, next });
+        }
         self.needs.push(Need {
             by: hash(by),
             number,
             has: at,
             wants: at + has.len() as u32,
             outcome: UNKNOWN,
-            buys: SOLVED,
+            plan: END,
             horizon: u32::MAX,
         });
     }
@@ -104,7 +142,7 @@ impl Demand {
 
     /// Whether the products to buy are known, and not too dear.
     pub fn is_solved(&self, need: usize) -> bool {
-        self.needs[need].outcome == SOLVED
+        self.needs[need].kind() == SOLVED
     }
 
     /// Takes in what somebody did to a product: [`ADDED`], [`RETRACTED`] or [`JUDGED`].
@@ -137,78 +175,137 @@ impl Demand {
         (self.things.slice(has as usize..wants as usize), self.things.slice(wants as usize..end))
     }
 
-    /// Can one of the changes have another outcome for this need, if it reaches it? If a change can't, the search finds
-    /// the same ways as before, so the next change can be judged by what was known before all of them.
-    fn matters(&self, need: usize, judges: &HashSet<u32>, market: &[Change], cost: &impl Fn(u32) -> u64) -> bool {
-        let Need { by, horizon, outcome, .. } = self.needs[need];
-        let lacks = outcome < TOO_DEAR;
-        judges.contains(&by)
-            || market.iter().any(|Change { product, what, .. }| match *what {
-                RETRACTED => lacks || self.buys(need).any(|bought| bought == *product),
-                _ => lacks || cost(*product) <= horizon.into() || horizon == u32::MAX,
-            })
+    fn unknown(&self) -> impl Iterator<Item = usize> {
+        (0..self.pending.len()).map(|i| self.pending[i] as usize).chain(*self.settled..self.needs.len())
+    }
+
+    /// Use the full scan if collecting and sorting the candidates would cost more.
+    fn candidates(&self, reach: &Reach) -> Option<Vec<usize>> {
+        let limit = self.needs.len() / 16;
+        if self.pending.len() + (self.needs.len() - *self.settled) >= limit || self.wanted.len() > self.needs.len() {
+            return None;
+        }
+        let mut found: Vec<_> = self.unknown().collect();
+        for thing in reach.affected(self.wanted.len()) {
+            let [mut at, count] = self.wanted[thing];
+            if found.len() + count as usize >= limit {
+                return None;
+            }
+            while at != END {
+                let link = self.requests[at as usize];
+                found.push(link.number as usize);
+                at = link.next;
+            }
+        }
+        found.sort_unstable();
+        found.dedup();
+        Some(found)
     }
 
     /// The needs whose outcome isn't known, or may be another since the last time.
     pub fn open(&self, reach: Option<&Reach>, cost: impl Fn(u32) -> u64) -> Vec<usize> {
-        // (many may say something, and for a need only its own people count)
-        let (judged, market): (Vec<Change>, Vec<Change>) =
-            (0..self.changed.len()).map(|at| self.changed[at]).partition(|change| change.what == JUDGED);
-        let judges = judged.iter().map(|change| change.who).collect();
-        let is_reached = |need: usize, reach: &Reach| {
+        let Some(reach) = reach else { return self.unknown().collect() };
+        // Among additions only the cheapest can change whether the cost fits a horizon.
+        let (mut judges, mut removed) = (HashSet::new(), HashSet::new());
+        let mut cheapest: Option<u64> = None;
+        for i in 0..self.changed.len() {
+            let Change { product, what, who } = self.changed[i];
+            match what {
+                JUDGED => {
+                    judges.insert(who);
+                }
+                RETRACTED => {
+                    removed.insert(product);
+                }
+                _ => {
+                    cheapest = Some(cost(product).min(cheapest.unwrap_or(u64::MAX)));
+                }
+            }
+        }
+        let is_open = |&need: &usize| {
+            let entry = self.needs[need];
+            if entry.kind() == UNKNOWN {
+                return true;
+            }
             let (has, wants) = self.need(need);
-            reach.concerns(has, wants) && self.matters(need, &judges, &market, &cost)
+            reach.concerns(has, wants)
+                && (judges.contains(&entry.by)
+                    || (entry.kind() == LACKS && (cheapest.is_some() || !removed.is_empty()))
+                    || cheapest.is_some_and(|cost| entry.horizon == u32::MAX || cost <= entry.horizon.into())
+                    || (!removed.is_empty() && self.buys(need).any(|product| removed.contains(&product))))
         };
-        let is_open =
-            |need: &usize| self.needs[*need].outcome == UNKNOWN || reach.is_some_and(|reach| is_reached(*need, reach));
+        if let Some(mut candidates) = self.candidates(reach) {
+            candidates.retain(is_open);
+            return candidates;
+        }
         (0..self.needs.len()).filter(is_open).collect()
     }
 
-    fn chain(&mut self, numbers: Vec<u32>) -> u32 {
-        numbers.into_iter().rev().fold(SOLVED, |next, number| {
-            self.links.push(Link { number, next });
-            self.links.len() as u32 - 1
-        })
-    }
-
-    fn follow(&self, chain: u32) -> impl Iterator<Item = u32> {
-        let link = |at: u32| (at < TOO_DEAR).then(|| self.links[at as usize]);
-        std::iter::successors(link(chain), move |found| link(found.next)).map(|found| found.number)
+    fn follow(&self, head: u32) -> impl Iterator<Item = u32> {
+        let link = |at: u32| (at != END).then(|| self.links[at as usize]);
+        std::iter::successors(link(head), move |found| link(found.next)).map(|found| found.number)
     }
 
     fn keep(&mut self, need: usize, outcome: Outcome) {
-        let (outcome, buys) = match outcome {
-            Outcome::Solved(products) => (SOLVED, self.chain(products)),
-            Outcome::TooDear(products) => (TOO_DEAR, self.chain(products)),
-            Outcome::Lacks(things) => (self.chain(things), SOLVED),
+        let (kind, numbers) = match outcome {
+            Outcome::Solved(products) => (SOLVED, products),
+            Outcome::TooDear(products) => (TOO_DEAR, products),
+            Outcome::Lacks(things) => (LACKS, things),
         };
-        (self.needs[need].outcome, self.needs[need].buys) = (outcome, buys);
+        let (tag, plan) = if let [one] = numbers.as_slice() {
+            (kind | SINGLE, *one)
+        } else {
+            let head = numbers.into_iter().rev().fold(END, |next, number| {
+                self.links.push(Link { number, next });
+                self.links.len() as u32 - 1
+            });
+            (kind, head)
+        };
+        (self.needs[need].outcome, self.needs[need].plan) = (tag, plan);
     }
 
     /// Keeps what came out for all that were open.
     pub fn settle(&mut self, outcomes: impl IntoIterator<Item = (usize, Outcome, u64)>) {
         for (need, outcome, horizon) in outcomes {
+            let old = self.needs[need];
+            if old.outcome & SINGLE == 0 {
+                *self.stale += self.follow(old.plan).count();
+            }
             self.keep(need, outcome);
             self.needs[need].horizon = horizon.min(u32::MAX.into()) as u32;
         }
+        let mut left = Array::default();
+        for need in self.unknown() {
+            if self.needs[need].outcome == UNKNOWN {
+                left.push(need as u32);
+            }
+        }
+        self.pending = left;
+        *self.settled = self.needs.len();
         self.changed = Array::default();
         // What earlier outcomes left is dropped when it is most of the list.
-        let used = |need: usize| self.lacking(need).count() + self.buys(need).count();
-        if self.links.len() > 2 * (0..self.needs.len()).map(used).sum::<usize>() + self.needs.len() {
+        if *self.stale > self.links.len() - *self.stale + self.needs.len() {
+            *self.stale = 0;
             let all: Vec<_> = (0..self.needs.len()).filter_map(|need| Some((need, self.known(need)?))).collect();
             self.links = Array::default();
             all.into_iter().for_each(|(need, outcome)| self.keep(need, outcome));
         }
     }
 
-    /// The products in the plan of a need.
-    pub fn buys(&self, need: usize) -> impl Iterator<Item = u32> {
-        self.follow(self.needs[need].buys)
+    fn items(&self, need: usize, missing: bool) -> impl Iterator<Item = u32> {
+        let entry = self.needs[need];
+        let head = if (entry.kind() == LACKS) == missing { entry.plan } else { END };
+        let single = entry.outcome & SINGLE != 0;
+        let one = (single && head != END).then_some(head);
+        one.into_iter().chain(self.follow(if single { END } else { head }))
     }
 
-    /// What came out the last time, if anything did.
+    pub fn buys(&self, need: usize) -> impl Iterator<Item = u32> {
+        self.items(need, false)
+    }
+
     pub fn known(&self, need: usize) -> Option<Outcome> {
-        match self.needs[need].outcome {
+        match self.needs[need].kind() {
             UNKNOWN => None,
             SOLVED => Some(Outcome::Solved(self.buys(need).collect())),
             TOO_DEAR => Some(Outcome::TooDear(self.buys(need).collect())),
@@ -216,17 +313,47 @@ impl Demand {
         }
     }
 
-    /// The things that a need lacks, without those that cost too much.
     pub fn lacking(&self, need: usize) -> impl Iterator<Item = u32> {
-        self.follow(self.needs[need].outcome)
+        self.items(need, true)
     }
 
-    /// Is it known that a need lacks just these?
     pub fn lacks(&self, need: usize, things: &[u32]) -> bool {
-        self.needs[need].outcome < TOO_DEAR && self.lacking(need).eq(things.iter().copied())
+        self.needs[need].kind() == LACKS && self.lacking(need).eq(things.iter().copied())
     }
 
     pub fn is_too_dear(&self, need: usize) -> bool {
-        self.needs[need].outcome == TOO_DEAR
+        self.needs[need].kind() == TOO_DEAR
     }
+}
+
+#[test]
+fn candidates_keep_document_order_across_partial_settlements() {
+    use crate::{Statement, market::Market};
+    let mut market = Market::default();
+    market.add(0, &Statement { gives: vec!["x", "y"], ..Default::default() });
+    let other = market.number("other");
+    let reach = market.reach_of(&[0]);
+    let mut d = Demand::default();
+    for i in 0..512 {
+        d.add(i, "ann", &[], if matches!(i, 2 | 7 | 23) { &[0, 1] } else { std::slice::from_ref(&other) });
+    }
+    d.settle((0..512).filter(|&i| i != 11).map(|i| (i, Outcome::Solved(vec![i as u32]), 3)));
+    d.add(512, "bob", &[], &[0]);
+    assert_eq!(d.open(None, |_| 0), [11, 512]);
+    assert_eq!(d.candidates(&reach).unwrap(), [2, 7, 11, 23, 512]);
+    d.change(7, RETRACTED, "ann");
+    d.change(0, ADDED, "ann");
+    assert_eq!(d.open(Some(&reach), |_| 4), [7, 11, 512]);
+    assert_eq!(d.open(Some(&reach), |_| 3), [2, 7, 11, 23, 512]);
+    d.settle([(11, Outcome::Lacks(vec![other]), 0), (512, Outcome::TooDear(vec![0]), 0)]);
+    assert!(d.open(None, |_| 0).is_empty());
+    assert!(d.lacks(11, &[other]) && d.is_too_dear(512));
+    d.change(0, JUDGED, "ann");
+    assert_eq!(d.open(Some(&reach), |_| 0), [2, 7, 23]);
+    for _ in 0..6 {
+        d.settle((0..511).map(|i| (i, Outcome::Solved(vec![1, 2, 3]), 3)));
+        assert!(d.buys(10).eq([1, 2, 3]));
+        assert!(d.buys(512).eq([0]));
+    }
+    assert!(d.links.len() < 4 * 511 * 3);
 }

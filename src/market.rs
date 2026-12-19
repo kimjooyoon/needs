@@ -23,6 +23,10 @@ pub struct Reach {
 }
 
 impl Reach {
+    pub fn affected(&self, end: usize) -> impl Iterator<Item = usize> + '_ {
+        (0..end).filter(|&thing| self.after[thing])
+    }
+
     pub fn concerns(&self, has: &[u32], wants: &[u32]) -> bool {
         let any = |things: &[u32], seen: &[bool]| things.iter().any(|thing| seen[*thing as usize]);
         any(wants, &self.after) && (self.from_nothing || any(has, &self.before))
