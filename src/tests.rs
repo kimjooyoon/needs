@@ -8,6 +8,7 @@ use lines::{Document as _, Store, Text};
 use crate::ask::TOOL;
 use crate::lang::{Document, Statement};
 use crate::market::Plan;
+use crate::{Held, offers};
 
 fn parse(text: &str) -> Result<Document, String> {
     let mut document = Document::new(Text::Memory(text.into()));
@@ -159,6 +160,84 @@ fn a_dearer_rival_helps_nobody() {
     let mut store = Store::new("examples/report.needs");
     let mut helped = |name: &str| TOOL.ask(&mut store, "uses", name).unwrap().matches("weekly-report").count();
     assert_eq!((helped("cheap-ocr"), helped("pdf-reader")), (1, 0));
+}
+
+/// One who writes the same thing often, or many needs, isn't more demand than others.
+#[test]
+fn demand_is_counted_in_people() {
+    let mut text: String = (0..30).map(|i| format!("need fake{i} by mal wants junk junk\n")).collect();
+    text += "need a by ann wants pdf\nneed b by bob has pen pen wants pen pdf\nneed c by cy wants pen\nneed d by dee wants pen\n";
+    let mut document = parse(&text).unwrap();
+    lines::Document::prepare(&mut document, "gaps").unwrap();
+    let gaps = document.gaps(2, 2);
+    let missing: Vec<_> = gaps.missing.iter().map(|m| (&*m.thing, m.people, m.needs.join(" "))).collect();
+    assert_eq!(missing, [("pdf", 2, "a b".to_string()), ("pen", 2, "c d".into())]);
+    assert_eq!(document.gaps(9, 9).missing[2].people, 1);
+}
+
+/// Nobody can stop a need with a cheap product that can't be ordered, or with one that is free and a lie.
+#[test]
+fn a_cheap_product_stops_no_order() {
+    let mut text =
+        "product bad.one by mal gives x cost=1\nproduct lie by mal gives y\nproduct own by ann gives z\n".to_string();
+    text += "product good by bob gives x cost=5\nproduct real by bob gives y cost=9\nneed n by ann wants x y z\n";
+    let order =
+        |more: &str| offers(&parse(&format!("{text}{more}")).unwrap(), "n", &Held::default(), |_, _, _| true).unwrap();
+    let complaint = "add complaint n.lie by ann about lie";
+    let said = order("");
+    assert!(said.contains(&"offer n.good ann 5 bob".to_string()) && said.contains(&"# own is ann's own".to_string()));
+    assert_eq!(
+        said.iter().filter(|line| line.starts_with(&format!("# {complaint} # only if mal"))).count(),
+        1,
+        "{said:?}"
+    );
+    assert!(order("goal n.lie by mal").concat().contains("add complaint n.lie.1 by ann"), "somebody took the name");
+    assert!(order(&format!("{} # it never came", &complaint[4..])).contains(&"offer n.real ann 9 bob".to_string()));
+    let content = order("evidence e by ann about lie level=executed");
+    assert!(content.contains(&"# lie of mal costs nothing".to_string()), "{content:?}");
+}
+
+/// Whoever goes on from a snapshot gets the same answers as who reads everything.
+#[test]
+fn a_snapshot_forgets_nothing() {
+    let folder = std::env::temp_dir().join(format!("needs-snapshot-{}", std::process::id()));
+    std::fs::create_dir_all(&folder).unwrap();
+    let file = folder.join("market.needs");
+    let mut dice = Dice(5);
+    let mut line = |i: u64| {
+        let (a, b, about) = (dice.roll(300), dice.roll(300), dice.roll(i.max(1)));
+        match dice.roll(if i > 100 { 8 } else { 4 }) {
+            0 | 1 => format!("need n{i} by w{} has t{a} wants t{b} gone{} cost<=9", dice.roll(9), a % 40),
+            2 | 3 => format!("product n{i} by m takes t{a} gives t{b} cost={}", dice.roll(9)),
+            4 => format!("product n{i} by m gives gone{} cost={}", b % 20, dice.roll(9)),
+            5 => format!("complaint n{i} by w{} about n{about}", dice.roll(9)),
+            6 => format!("evidence n{i} by w{} about n{about} level=executed", dice.roll(9)),
+            _ => format!("goal n{i} by w1 from n{about}"),
+        }
+    };
+    let first: String = (0..10_000).map(|i| line(i) + "\n").collect();
+    let more: Vec<String> = (10_000..10_200).map(line).collect();
+    std::fs::write(&file, first).unwrap();
+    let open = || Store::<Document>::with_keys(file.to_str().unwrap(), folder.join("keys"));
+    let cached = || open().with_cache(folder.join("cache"));
+    _ = TOOL.ask(&mut cached(), "gaps", "").unwrap();
+    assert!(std::fs::read_dir(folder.join("cache")).unwrap().count() > 0);
+    for more in ["", &more.join("\n")] {
+        if !more.is_empty() {
+            cached().add(more).unwrap();
+        }
+        let (mut kept, mut fresh) = (cached(), open());
+        for question in ["gaps", "count"] {
+            assert_eq!(TOOL.ask(&mut kept, question, ""), TOOL.ask(&mut fresh, question, ""));
+        }
+        for at in (0..10_200).step_by(97) {
+            for question in ["solve", "uses", "rating", "why"] {
+                let [kept, fresh] = [&mut kept, &mut fresh].map(|store| TOOL.ask(store, question, &format!("n{at}")));
+                assert_eq!(kept, fresh, "{question} n{at}");
+            }
+        }
+    }
+    std::fs::remove_dir_all(&folder).unwrap();
 }
 
 #[test]
@@ -337,7 +416,7 @@ fn only_what_a_change_concerns_is_planned_again() {
                 fresh.prepare("gaps").unwrap();
                 let gaps = |document: &Document| {
                     let gaps = document.gaps(1000, 1000);
-                    let mut missing: Vec<_> = gaps.missing.into_iter().map(|m| (m.thing, m.waiting, m.needs)).collect();
+                    let mut missing: Vec<_> = gaps.missing.into_iter().map(|m| (m.thing, m.people, m.needs)).collect();
                     missing.sort();
                     (gaps.missing_count, missing, gaps.too_dear_count, gaps.too_dear)
                 };
@@ -441,4 +520,83 @@ fn nobody_buys_again_what_they_complained_about() {
     assert_eq!(steps(&text, "k"), ["bad"], "what others say counts only for those who ask for it");
     assert_eq!(steps(&format!("{text}retract c by ann\n"), "n"), ["bad"]);
     assert_eq!(steps(&format!("{text}evidence e by ann about bad level=purchased\n"), "n"), ["bad"], "the last word");
+}
+
+/// All questions in a small market, with answers that were worked out by hand.
+#[test]
+fn the_answers_of_a_small_market() {
+    let file = std::env::temp_dir().join(format!("needs-small-{}", std::process::id()));
+    let text = r#"
+product a by ann gives x cost=5
+product b by bob takes x gives y cost=3
+product c by cy takes w gives v cost=1
+need one by joe wants y cost<=8
+need two by joe wants y cost<=7
+need three by kim wants v u
+need four by kim wants x
+evidence e by joe about a level=executed "It came"
+evidence e2 by kim about a level=executed
+complaint k by lee about a "Late"
+goal g by joe from one about two "Read PDF files"
+goal h by joe from g one
+goal gone by joe
+retract gone by joe
+need old by joe wants x
+retract old by joe
+"#;
+    std::fs::write(&file, text.trim_start()).unwrap();
+    let mut store = Store::<Document>::with_keys(file.to_str().unwrap(), "none".into());
+    let g = r#"by joe, kind goal, level claimed, name g, text "Read PDF files""#;
+    for (question, argument, wanted) in [
+        ("solve", "one", "budget 8, buy [a b], cost 8, need one, solved"),
+        ("solve", "two", "budget 7, buy [a b], cost 8, need two"),
+        ("solve", "three", "need three, nobody_makes [v u]"),
+        ("solve", "a", "error: a is a product, not a need"),
+        ("solve", "old", "error: old is retracted"),
+        ("solve", "nobody", "error: nothing is called nobody; try `find`"),
+        (
+            "gaps",
+            "",
+            "missing [needs nobody_makes people: [three] v 1; [three] u 1], missing_count 2, too_dear [(budget 7, cost 8, need two)], too_dear_count 1",
+        ),
+        ("uses", "a", "helps [one two four], helps_count 3, product a"),
+        ("uses", "one", "error: one is a need, not a product"),
+        ("rating", "a", "against [lee], for [joe kim], product a, score 1"),
+        ("rating", "b", "product b, score 0"),
+        ("rating", "one", "error: one is a need, not a product"),
+        (
+            "why",
+            "h",
+            "comes_from [by kind level name text: joe need claimed one -; joe goal claimed g \"Read PDF files\"], statement (by joe, kind goal, level claimed, name h)",
+        ),
+        ("why", "two", &format!("said_about_it [({g})], statement (by joe, kind need, level claimed, name two)")),
+        ("find", "joe pdf", &format!("count 1, found [({g})]")),
+        ("find", "nosuch", "count 0"),
+        ("count", "", "complaint 1, evidence 2, goal 2, need 4, product 3"),
+        (
+            "diff",
+            "product d by dan gives x cost=1\nproduct w by dan gives u cost=9",
+            "cheaper (count 2, first [need now was: one 4 8; four 1 5]), closer (count 1, first [(lacks 1, need three)]), meets (count 1, first [(budget 7, cost 4, need two)]), saves 8",
+        ),
+        (
+            "diff",
+            "retract a by ann\nproduct d by dan gives x cost=6",
+            "dearer (count 1, first [(need four, now 6, was 5)]), loses (count 1, first [(cost 8, need one)]), saves -1, too_dear (count 1, first [(budget 8, cost 9, need one)])",
+        ),
+        ("diff", "product f by dan gives y cost=9", "nothing changes for the needs"),
+        ("order", "one", "# one of joe: 2 products, cost 8\noffer one.a joe 5 ann\noffer one.b joe 3 bob"),
+        ("order", "two", "error: this costs 8, and joe has 7 for it"),
+        ("order", "three", "error: nobody makes v, u"),
+    ] {
+        let said = TOOL.ask(&mut store, question, argument).unwrap_or_else(|error| format!("error: {error}"));
+        assert_eq!(said, wanted, "{question} {argument}");
+    }
+    let error = offers(&parse(text).unwrap(), "one", &Held::default(), |_, maker, _| maker != "ann").unwrap_err();
+    assert_eq!(error, "nobody who could take an offer now makes y");
+    let held = Held { gives: vec!["x".into()], takes: vec!["u".into()], cost: 5 };
+    assert_eq!(offers(&parse(text).unwrap(), "one", &held, |_, _, _| true).unwrap_err(), "nobody makes u");
+    let held = Held { takes: Vec::new(), cost: 6, ..held };
+    let error = offers(&parse(text).unwrap(), "one", &held, |_, _, _| true).unwrap_err();
+    assert_eq!(error, "this costs 9, and joe has 8 for it");
+    std::fs::remove_file(&file).unwrap();
 }

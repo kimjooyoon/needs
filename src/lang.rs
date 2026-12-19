@@ -17,7 +17,7 @@
 //! retracted by a later one.
 
 use std::cmp::Reverse;
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::thread;
 
 use lines::{Array, Part, Signer, Table, Text};
@@ -76,7 +76,7 @@ pub struct Changed {
     pub lacks: [usize; 2],
 }
 
-/// What can't be had, by how many needs wait for it.
+/// What can't be had, by how many people wait for it: one who writes many needs isn't more demand.
 pub struct Gaps {
     pub missing_count: usize,
     pub missing: Vec<Missing>,
@@ -87,7 +87,7 @@ pub struct Gaps {
 
 pub struct Missing {
     pub thing: String,
-    pub waiting: u32,
+    pub people: usize,
     /// The first of the needs.
     pub needs: Vec<String>,
 }
@@ -230,27 +230,26 @@ impl Document {
             let is_there = |need: &usize| self.retracted[self.demand.number(*need) as usize] == 0;
             (0..self.demand.len()).filter(is_there)
         };
-        // For each thing, how many needs wait for it, and then its place in the answer.
-        let mut waiting = vec![0u32; self.market.things()];
-        needs().for_each(|need| self.demand.lacking(need).for_each(|thing| waiting[thing as usize] += 1));
-        let counts = waiting.iter().enumerate().filter(|(_, count)| **count > 0);
-        let mut most: Vec<(u32, u32)> = counts.map(|(thing, count)| (thing as u32, *count)).collect();
+        let waits = |need| self.demand.lacking(need).map(move |thing| (thing, self.demand.who(need)));
+        let mut waits: Vec<(u32, u32)> = needs().flat_map(waits).collect();
+        waits.sort_unstable();
+        waits.dedup();
+        let mut most: Vec<(u32, usize)> = waits.chunk_by(|a, b| a.0 == b.0).map(|all| (all[0].0, all.len())).collect();
         let missing_count = most.len();
         most.sort_by_key(|(thing, count)| (Reverse(*count), *thing));
         most.truncate(shown);
-        waiting.fill(u32::MAX);
-        most.iter().enumerate().for_each(|(at, (thing, _))| waiting[*thing as usize] = at as u32);
+        let places: HashMap<u32, usize> = most.iter().enumerate().map(|(at, (thing, _))| (*thing, at)).collect();
         let mut missing: Vec<Missing> = most
             .iter()
-            .map(|(thing, count)| Missing { thing: self.market.name(*thing), waiting: *count, needs: Vec::new() })
+            .map(|(thing, count)| Missing { thing: self.market.name(*thing), people: *count, needs: Vec::new() })
             .collect();
         let name = |need: usize| self.show(self.demand.number(need), |s, _| s.name.to_string()).unwrap_or_default();
         for need in needs() {
             for thing in self.demand.lacking(need) {
-                if let Some(missing) = missing.get_mut(waiting[thing as usize] as usize)
-                    && missing.needs.len() < each
+                if let Some(at) = places.get(&thing)
+                    && missing[*at].needs.len() < each
                 {
-                    missing.needs.push(name(need));
+                    missing[*at].needs.push(name(need));
                 }
             }
         }
@@ -495,7 +494,8 @@ fn parse_line(text: &str) -> Result<Option<Statement<'_>>, String> {
     let name = name(words.next().ok_or("a name is missing")?)?;
     let mut statement = Statement { kind, name, text, ..Statement::default() };
     let mut section = "";
-    for word in words {
+    // (as in `deals`, what follows a `#` is for whoever reads it)
+    for word in words.take_while(|word| !word.starts_with('#')) {
         if ["by", "from", "about", "has", "wants", "takes", "gives"].contains(&word) {
             section = word;
         } else if let Some(limit) = word.strip_prefix("cost<=") {
@@ -529,6 +529,12 @@ fn parse_line(text: &str) -> Result<Option<Statement<'_>>, String> {
                 }
             }
         }
+    }
+    // Who says a thing twice has said it once.
+    let Statement { has, wants, takes, gives, .. } = &mut statement;
+    for things in [has, wants, takes, gives].into_iter().filter(|things| things.len() > 1) {
+        let mut known = HashSet::new();
+        things.retain(|thing| known.insert(*thing));
     }
     if statement.by.is_empty() {
         return Err("who says so? add `by NAME`".into());

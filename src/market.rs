@@ -192,11 +192,6 @@ impl Market {
         Walk { market: self, round: 0, seen, found, things: Vec::new() }
     }
 
-    /// How many things there are.
-    pub fn things(&self) -> usize {
-        self.ends.len()
-    }
-
     pub fn name(&self, thing: u32) -> String {
         let start = if thing == 0 { 0 } else { self.ends[thing as usize - 1].end as usize };
         String::from_utf8_lossy(self.names.slice(start..self.ends[thing as usize].end as usize)).into()
@@ -216,10 +211,8 @@ impl Market {
         let takes = self.links.len();
         for word in &product.takes {
             let thing = self.number(word);
-            if !self.links.slice(takes..self.links.len()).iter().any(|link| link.thing == thing) {
-                let next = std::mem::replace(&mut self.ends[thing as usize].taken, self.links.len() as u32);
-                self.links.push(Link { thing, product: number, next });
-            }
+            let next = std::mem::replace(&mut self.ends[thing as usize].taken, self.links.len() as u32);
+            self.links.push(Link { thing, product: number, next });
         }
         let gives = self.links.len();
         for word in &product.gives {

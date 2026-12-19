@@ -130,6 +130,11 @@ impl Demand {
         self.needs.len()
     }
 
+    /// Stands for whoever has this need.
+    pub fn who(&self, need: usize) -> u32 {
+        self.needs[need].by
+    }
+
     /// The number of the statement of a need.
     pub fn number(&self, need: usize) -> u32 {
         self.needs[need].number

@@ -29,7 +29,7 @@ pub const TOOL: Tool<Document> = Tool {
         Question {
             name: "gaps",
             argument: None,
-            help: "what no product can make, by how many needs wait for it",
+            help: "what no product can make, by how many people wait for it",
             answer: gaps,
         },
         Question {
@@ -117,6 +117,10 @@ pub fn offers(
         need.has.extend(held.gives.iter().map(String::as_str));
         need.wants.extend(held.takes.iter().map(String::as_str));
         let takes = |s: &Statement| {
+            // (`deals` takes what follows the last dot of an offer for the product)
+            if s.name.contains('.') {
+                return false;
+            }
             let cost = s.cost.unwrap_or(0);
             cost == 0 || s.by == need.by || can(s.name, s.by, cost)
         };
@@ -132,13 +136,18 @@ pub fn offers(
     }
     let mut lines = vec![format!("# {name} of {payer}: {} products, cost {}", plan.steps.len(), plan.cost)];
     for step in &plan.steps {
-        if step.contains('.') {
-            // (`deals` takes what follows the last dot of an offer for the product)
-            return Err(format!("{step} can't be ordered: its name has a dot"));
-        }
+        let is_known = || document.rating(step).is_some_and(|(good, _)| good.contains(&payer));
         lines.push(get(document, step, "product", |product| match product.cost.unwrap_or(0) {
-            0 => format!("# {step} of {} costs nothing", product.by),
             _ if product.by == payer => format!("# {step} is {payer}'s own"),
+            0 if is_known() => format!("# {step} of {} costs nothing", product.by),
+            0 => {
+                // (somebody may have taken the first name)
+                let names = std::iter::once(String::new()).chain((1..).map(|i| format!(".{i}")));
+                let mut names = names.map(|end| format!("{name}.{step}{end}"));
+                let free = names.find(|name| document.get(name, |_, _| ()).is_none()).unwrap_or_default();
+                let by = product.by;
+                format!("# add complaint {free} by {payer} about {step} # only if {by} doesn't give it for nothing, as they say")
+            }
             cost => format!("offer {name}.{step} {payer} {cost} {}", product.by),
         })?);
     }
@@ -166,7 +175,7 @@ impl First {
 fn gaps(document: &Document, _: &str) -> Result<Value, String> {
     let gaps = document.gaps(SHOWN, 10);
     let missing = gaps.missing.iter();
-    let missing = missing.map(|m| json!({"nobody_makes": m.thing, "waiting": m.waiting, "needs": m.needs}));
+    let missing = missing.map(|m| json!({"nobody_makes": m.thing, "people": m.people, "needs": m.needs}));
     let dear = gaps.too_dear.iter().map(|(need, cost, budget)| json!({"need": need, "cost": cost, "budget": budget}));
     Ok(json!({
         "missing_count": gaps.missing_count, "missing": missing.collect::<Vec<_>>(),
