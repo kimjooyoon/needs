@@ -81,6 +81,11 @@ fn solve(document: &Document, name: &str) -> Result<Value, String> {
 }
 
 fn order(document: &Document, name: &str) -> Result<Value, String> {
+    Ok(offers(document, name)?.join("\n").into())
+}
+
+/// The products that meet a need, as offers to their makers.
+pub fn offers(document: &Document, name: &str) -> Result<Vec<String>, String> {
     let (payer, budget, plan) = get(document, name, "need", |need| {
         let plan = document.plan(need).map_err(|lacking| format!("nobody makes {}", lacking.join(", ")))?;
         Ok::<_, String>((need.by.to_string(), need.budget, plan))
@@ -100,7 +105,7 @@ fn order(document: &Document, name: &str) -> Result<Value, String> {
             cost => format!("offer {name}.{step} {payer} {cost} {}", product.by),
         })?);
     }
-    Ok(lines.join("\n").into())
+    Ok(lines)
 }
 
 /// The first of many things, and how many there are.

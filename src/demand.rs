@@ -31,6 +31,8 @@ struct Need {
     outcome: u32,
     /// The last of the products in its plan, if there is one.
     buys: u32,
+    /// A hash of who needs it.
+    by: u32,
 }
 
 const UNKNOWN: u32 = u32::MAX;
@@ -53,16 +55,39 @@ pub enum Outcome {
     Lacks(Vec<u32>),
 }
 
+/// FNV-1a.
+fn hash(who: &str) -> u32 {
+    who.bytes().fold(0x811c_9dc5, |hash, byte| (hash ^ u32::from(byte)).wrapping_mul(0x0100_0193))
+}
+
 impl Demand {
     pub fn parts(&mut self) -> Vec<&mut dyn Part> {
         vec![&mut self.needs, &mut self.things, &mut self.links, &mut self.changed]
     }
 
-    pub fn add(&mut self, number: u32, has: &[u32], wants: &[u32]) {
+    pub fn add(&mut self, number: u32, by: &str, has: &[u32], wants: &[u32]) {
         let at = self.things.len() as u32;
         self.things.extend(has);
         self.things.extend(wants);
-        self.needs.push(Need { number, has: at, wants: at + has.len() as u32, outcome: UNKNOWN, buys: SOLVED });
+        self.needs.push(Need {
+            by: hash(by),
+            number,
+            has: at,
+            wants: at + has.len() as u32,
+            outcome: UNKNOWN,
+            buys: SOLVED,
+        });
+    }
+
+    /// The needs of somebody, the last one first, and maybe a few of others.
+    pub fn of(&self, who: &str) -> impl Iterator<Item = usize> {
+        let by = hash(who);
+        (0..self.needs.len()).rev().filter(move |need| self.needs[*need].by == by)
+    }
+
+    /// Whether the products to buy are known, and not too dear.
+    pub fn is_solved(&self, need: usize) -> bool {
+        self.needs[need].outcome == SOLVED
     }
 
     pub fn change(&mut self, product: u32) {

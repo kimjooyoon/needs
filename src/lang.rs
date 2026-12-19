@@ -233,6 +233,17 @@ impl Document {
         Gaps { missing_count, missing, too_dear_count: dear.len(), too_dear }
     }
 
+    /// The needs of somebody, the last one first: all that could be met when they were last settled, or so many
+    /// of the others.
+    pub fn needs_of(&self, who: &str, met: bool, most: usize) -> impl Iterator<Item = String> {
+        let wanted = move |need: &usize| self.demand.is_solved(*need) == met;
+        let name = move |need| {
+            let name = |s: &Statement, _| (s.by == who && !s.retracted).then(|| s.name.to_string());
+            self.show(self.demand.number(need), name)?
+        };
+        self.demand.of(who).filter(wanted).filter_map(name).take(most)
+    }
+
     /// The needs whose plan had this product when they were last settled: how many, and the first ones.
     pub fn uses(&self, product: &str, shown: usize) -> (usize, Vec<String>) {
         let Some(at) = self.get(product, |_, at| at) else { return (0, Vec::new()) };
@@ -370,7 +381,7 @@ impl lines::Document for Document {
         if statement.kind == "need" {
             let mut numbers = |things: &[&str]| -> Vec<u32> { things.iter().map(|s| self.market.number(s)).collect() };
             let (has, wants) = (numbers(&statement.has), numbers(&statement.wants));
-            self.demand.add(number, &has, &wants);
+            self.demand.add(number, statement.by, &has, &wants);
         }
         self.counts[rank(statement.kind)] += 1;
         self.last_about.push(0);
