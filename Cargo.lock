@@ -12,6 +12,26 @@ dependencies = [
 ]
 
 [[package]]
+name = "bytemuck"
+version = "1.25.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "95832e849adfb21180ccb6826a99da14e5d266ae5c2e668e1602cf234f153797"
+dependencies = [
+ "bytemuck_derive",
+]
+
+[[package]]
+name = "bytemuck_derive"
+version = "1.12.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "6a1f896587b6f2c069c73d2f0913e2d590c3990285cd2f0b6aa02b786b4c679c"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn 3.0.10",
+]
+
+[[package]]
 name = "cfg-if"
 version = "1.0.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -110,7 +130,10 @@ checksum = "64cd1e32ddd350061ae6edb1b082d7c54915b5c672c389143b9a63403a109f24"
 [[package]]
 name = "formal"
 version = "0.1.0"
-source = "git+https://github.com/kimjooyoon/formal#c8bbcd2204bbeaf3277d048ac949e574ed840b48"
+source = "git+https://github.com/kimjooyoon/formal#6cda6a18d1b9d64747c35a5fd29dfa7ed6531cb5"
+dependencies = [
+ "serde_json",
+]
 
 [[package]]
 name = "hybrid-array"
@@ -136,10 +159,12 @@ checksum = "65cd87c9a6d60536580b316ad985726104730a5151c99845f2490428ef91240a"
 [[package]]
 name = "lines"
 version = "0.1.0"
-source = "git+https://github.com/kimjooyoon/lines#3a8979f2fc6f572d639973d949bc8a6ad7145a55"
+source = "git+https://github.com/kimjooyoon/lines#7381f6a1634e48354cf168ab017478676d438f2a"
 dependencies = [
+ "bytemuck",
  "ed25519-dalek",
  "formal",
+ "memmap2",
  "serde_json",
  "sha2",
 ]
@@ -151,9 +176,19 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "4566d79b1fa17cb1520b5ec00f8d8865b2121b8e2e27a6ebbac504f45d86eb36"
 
 [[package]]
+name = "memmap2"
+version = "0.9.12"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "6b0ca1155a9ecc25aa12e8313a119f32edf0255fea2f44839c4ac0a12b2ac157"
+dependencies = [
+ "libc",
+]
+
+[[package]]
 name = "needs"
 version = "0.1.0"
 dependencies = [
+ "bytemuck",
  "formal",
  "lines",
 ]

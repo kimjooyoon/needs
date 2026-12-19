@@ -11,6 +11,7 @@ path = "tools/formal.rs"
 
 [dependencies]
 formal = { git = "https://github.com/kimjooyoon/formal" }
+bytemuck = { version = "1", features = ["derive"] }
 lines = { git = "https://github.com/kimjooyoon/lines" }
 
 [profile.release]

@@ -13,11 +13,10 @@
 //! A document only grows. A statement refers to earlier ones, and a wrong one is
 //! retracted by a later one.
 
-use std::collections::HashSet;
 use std::ops::Range;
 use std::thread;
 
-use lines::{Signer, Table, Text};
+use lines::{Array, Part, Signer, Table, Text};
 
 use crate::market::{Market, Plan, Voice};
 use crate::names::{EVIDENCE_RANK, KINDS, LEVELS};
@@ -45,9 +44,10 @@ pub struct Statement<'a> {
 pub struct Document {
     pub text: Text,
     /// Where each statement's line starts. A statement's number is its place here.
-    starts: Vec<u32>,
+    starts: Array<u32>,
     names: Table,
-    retracted: HashSet<u32>,
+    /// For each statement, 1 if it is retracted.
+    retracted: Array<u8>,
     market: Market,
 }
 
@@ -64,7 +64,7 @@ impl Document {
         let at = self.starts[number as usize].into();
         let line = self.text.line(at).ok()?;
         let mut statement = parse_line(&line).ok()??;
-        statement.retracted = self.retracted.contains(&number);
+        statement.retracted = self.retracted[number as usize] != 0;
         Some(look(&statement, at))
     }
 
@@ -75,7 +75,7 @@ impl Document {
 
     /// Shows the statements with these numbers to `look`, and counts lines from the position `from`.
     fn part(&self, numbers: Range<usize>, from: u64, mut look: impl FnMut(&Statement, usize)) -> Result<(), String> {
-        let end = self.starts.get(numbers.end).map_or(u64::MAX, |start| (*start).into());
+        let end = if numbers.end < self.starts.len() { self.starts[numbers.end].into() } else { u64::MAX };
         let (mut line_number, mut number) = (0, numbers.start);
         let read = self.text.lines(from..end, |_, line| {
             line_number += 1;
@@ -83,7 +83,7 @@ impl Document {
                 && let Ok(Some(mut statement)) = parse_line(line)
                 && statement.kind != "retract"
             {
-                statement.retracted = self.retracted.contains(&(number as u32));
+                statement.retracted = self.retracted[number] != 0;
                 number += 1;
                 look(&statement, line_number);
             }
@@ -91,49 +91,51 @@ impl Document {
         read.map(|_| ()).map_err(|e| e.to_string())
     }
 
-    /// Plans for every need that isn't retracted, side by side, and gives what `look` makes of them, in order.
-    pub fn plans<T: Send>(
+    /// Plans for every need that isn't retracted, side by side. `look` puts together what is to be known of
+    /// them, and the results are in the order of the document.
+    pub fn plans<T: Send + Default>(
         &self,
-        look: impl Fn(&Statement, Result<Plan, Vec<String>>) -> Option<T> + Sync,
+        look: impl Fn(&mut T, &Statement, Result<Plan, Vec<String>>) + Sync,
     ) -> Result<Vec<T>, String> {
         let workers = thread::available_parallelism().map_or(1, |n| n.get());
         let share = self.starts.len().div_ceil(workers).max(1);
         let work = |start: usize| {
-            let mut made = Vec::new();
+            let mut made = T::default();
             let numbers = start..(start + share).min(self.starts.len());
             self.part(numbers, self.starts[start].into(), |s, _| {
                 if s.kind == "need" && !s.retracted {
-                    made.extend(look(s, self.plan(s)));
+                    look(&mut made, s, self.plan(s));
                 }
             })?;
             Ok(made)
         };
-        let parts: Vec<Result<Vec<T>, String>> = thread::scope(|scope| {
+        thread::scope(|scope| {
             let starts = (0..self.starts.len()).step_by(share);
             let running: Vec<_> = starts.map(|start| scope.spawn(move || work(start))).collect();
             running.into_iter().map(|part| part.join().expect("no panic")).collect()
-        });
-        Ok(parts.into_iter().collect::<Result<Vec<_>, _>>()?.into_iter().flatten().collect())
+        })
     }
 
     /// Takes in, or takes back, what a statement says of products.
-    fn judge(&mut self, statement: &Statement, at: u32, take_back: bool) {
+    fn judge(&mut self, statement: &Statement, line: &str, at: u32, take_back: bool) {
         let good = match statement.kind {
             "evidence" if statement.level >= EVIDENCE_RANK as usize => true,
             "complaint" => false,
             _ => return,
         };
+        let who = statement.by;
+        let who_at = at + (who.as_ptr() as usize - line.as_ptr() as usize) as u32;
         for name in &statement.about {
             let judged = |target: &Statement, line| (target.kind == "product" && target.by != statement.by, line);
             if let Some((true, product)) = self.get(name, judged) {
-                self.market.judge(product, statement.by, Voice { at, good }, take_back);
+                self.market.judge(&self.text, product, &Voice { who, who_at, at, good }, take_back);
             }
         }
     }
 
     /// Who speaks for a product, and who against it?
-    pub fn rating(&self, product: &str) -> Option<(Vec<&str>, Vec<&str>)> {
-        self.get(product, |_, at| at).map(|at| self.market.rating(at))
+    pub fn rating(&self, product: &str) -> Option<(Vec<String>, Vec<String>)> {
+        self.get(product, |_, at| at).map(|at| self.market.rating(&self.text, at))
     }
 
     /// The products that meet a need, or else the things that nobody makes.
@@ -162,7 +164,7 @@ impl Document {
 
 impl lines::Document for Document {
     fn new(text: Text) -> Self {
-        let (starts, retracted) = (Vec::new(), HashSet::new());
+        let (starts, retracted) = (Array::default(), Array::default());
         Document { text, starts, names: Table::default(), retracted, market: Market::default() }
     }
 
@@ -172,6 +174,13 @@ impl lines::Document for Document {
 
     fn check(&self, line: &str) -> Result<(), String> {
         self.parse(line).map(|_| ())
+    }
+
+    fn parts(&mut self) -> Vec<&mut dyn Part> {
+        let mut parts: Vec<&mut dyn Part> = vec![&mut self.starts, &mut self.retracted];
+        parts.extend(self.names.parts());
+        parts.extend(self.market.parts());
+        parts
     }
 
     fn signer<'a>(&self, line: &'a str) -> Signer<'a> {
@@ -188,23 +197,24 @@ impl lines::Document for Document {
         }
         if statement.kind == "retract" {
             let number = self.number(statement.name).ok_or("the file changed meanwhile")?;
-            let target = self.text.line(self.starts[number as usize].into()).map_err(|e| e.to_string())?;
-            if self.retracted.insert(number)
-                && let Some(target) = parse_line(&target)?
+            let target_line = self.text.line(self.starts[number as usize].into()).map_err(|e| e.to_string())?;
+            if std::mem::replace(&mut self.retracted[number as usize], 1) == 0
+                && let Some(target) = parse_line(&target_line)?
             {
                 if target.kind == "product" {
                     self.market.retract(self.starts[number as usize].into());
                 }
-                self.judge(&target, self.starts[number as usize], true);
+                self.judge(&target, &target_line, self.starts[number as usize], true);
             }
             return Ok(());
         }
-        self.judge(&statement, at as u32, false);
+        self.judge(&statement, line, at as u32, false);
         if statement.kind == "product" {
             self.market.add(at, line, &statement);
         }
         self.names.push(statement.name);
         self.starts.push(at as u32);
+        self.retracted.push(0);
         Ok(())
     }
 }

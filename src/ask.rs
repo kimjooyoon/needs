@@ -58,6 +58,9 @@ pub const TOOL: Tool<Document> = Tool {
     ],
 };
 
+/// How much of a long answer is given.
+const SHOWN: usize = 50;
+
 /// Shows `look` a statement of this kind, if it isn't retracted.
 fn get<T>(document: &Document, name: &str, kind: &str, look: impl FnOnce(&Statement) -> T) -> Result<T, String> {
     let found = document.get(name, |found, _| {
@@ -102,33 +105,63 @@ fn order(document: &Document, name: &str) -> Result<Value, String> {
     Ok(lines.join("\n").into())
 }
 
-fn gaps(document: &Document, _: &str) -> Result<Value, String> {
-    let unmet = document.plans(|need, plan| match plan {
-        Err(lacking) => Some((need.name.to_string(), Err(lacking))),
-        Ok(plan) => {
-            let budget = need.budget.filter(|budget| plan.cost > *budget)?;
-            Some((need.name.to_string(), Ok(json!({"need": need.name, "cost": plan.cost, "budget": budget}))))
-        }
-    })?;
-    let (mut missing, mut too_dear) = (BTreeMap::<String, Vec<String>>::new(), Vec::new());
-    for (need, why) in unmet {
-        match why {
-            Err(lacking) => lacking.into_iter().for_each(|thing| missing.entry(thing).or_default().push(need.clone())),
-            Ok(dear) => too_dear.push(dear),
-        }
+/// The first of many things, and how many there are.
+#[derive(Default)]
+struct First {
+    count: usize,
+    first: Vec<Value>,
+}
+
+impl First {
+    fn add(&mut self, other: First, most: usize) {
+        self.count += other.count;
+        self.first.extend(other.first.into_iter().take(most.saturating_sub(self.first.len())));
     }
+
+    fn one(value: impl FnOnce() -> Value, so_far: &First, most: usize) -> First {
+        First { count: 1, first: if so_far.first.len() < most { vec![value()] } else { Vec::new() } }
+    }
+}
+
+fn gaps(document: &Document, _: &str) -> Result<Value, String> {
+    let parts =
+        document.plans(|(missing, too_dear): &mut (BTreeMap<String, First>, First), need, plan| match plan {
+            Err(lacking) => lacking.into_iter().for_each(|thing| {
+                let waiting = missing.entry(thing).or_default();
+                waiting.add(First::one(|| need.name.into(), waiting, 10), 10);
+            }),
+            Ok(plan) => {
+                if let Some(budget) = need.budget.filter(|budget| plan.cost > *budget) {
+                    let dear = || json!({"need": need.name, "cost": plan.cost, "budget": budget});
+                    too_dear.add(First::one(dear, too_dear, SHOWN), SHOWN);
+                }
+            }
+        })?;
+    let (mut missing, mut too_dear) = (BTreeMap::<String, First>::new(), First::default());
+    for (things, dear) in parts {
+        things.into_iter().for_each(|(thing, waiting)| missing.entry(thing).or_default().add(waiting, 10));
+        too_dear.add(dear, SHOWN);
+    }
+    let count = missing.len();
     let mut missing: Vec<_> = missing.into_iter().collect();
-    missing.sort_by_key(|(_, needs)| std::cmp::Reverse(needs.len()));
-    let missing: Vec<_> = missing.iter().map(|(thing, needs)| json!({"nobody_makes": thing, "needs": needs})).collect();
-    Ok(json!({"missing": missing, "too_dear": too_dear}))
+    missing.sort_by_key(|(_, waiting)| std::cmp::Reverse(waiting.count));
+    let show = |(thing, waiting): &(String, First)| json!({"nobody_makes": thing, "waiting": waiting.count, "needs": waiting.first});
+    let missing: Vec<_> = missing.iter().take(SHOWN).map(show).collect();
+    Ok(
+        json!({"missing_count": count, "missing": missing, "too_dear_count": too_dear.count, "too_dear": too_dear.first}),
+    )
 }
 
 fn uses(document: &Document, name: &str) -> Result<Value, String> {
     get(document, name, "product", |_| ())?;
-    let helped = document.plans(|need, plan| {
-        plan.is_ok_and(|plan| plan.steps.iter().any(|step| step == name)).then(|| need.name.to_string())
+    let parts = document.plans(|helped: &mut First, need, plan| {
+        if plan.is_ok_and(|plan| plan.steps.iter().any(|step| step == name)) {
+            helped.add(First::one(|| need.name.into(), helped, SHOWN), SHOWN);
+        }
     })?;
-    Ok(json!({"product": name, "helps": helped}))
+    let mut helped = First::default();
+    parts.into_iter().for_each(|part| helped.add(part, SHOWN));
+    Ok(json!({"product": name, "helps_count": helped.count, "helps": helped.first}))
 }
 
 fn rating(document: &Document, name: &str) -> Result<Value, String> {
@@ -179,7 +212,7 @@ fn find(document: &Document, words: &str) -> Result<Value, String> {
     document.each(|s, line| {
         let things = [&s.has, &s.wants, &s.takes, &s.gives].into_iter().flatten().copied().collect::<Vec<_>>();
         let text = format!("{} {} {} {} {}", s.name, s.kind, s.by, s.text, things.join(" ")).to_lowercase();
-        if found.len() < 50 && words.iter().all(|word| text.contains(word)) {
+        if found.len() < SHOWN && words.iter().all(|word| text.contains(word)) {
             found.push(show(s, line));
         }
     })?;

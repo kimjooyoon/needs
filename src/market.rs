@@ -6,10 +6,11 @@
 //! It stops at what the need wants, and costs nothing for the rest of the market.
 
 use std::cmp::Reverse;
-use std::collections::{BTreeMap, BinaryHeap, HashMap, HashSet};
+use std::collections::{BinaryHeap, HashMap, HashSet};
 use std::ops::Range;
 
-use lines::{Table, Text};
+use bytemuck::{Pod, Zeroable};
+use lines::{Array, Part, Table, Text};
 
 use crate::lang::Statement;
 
@@ -18,30 +19,64 @@ use crate::lang::Statement;
 #[derive(Default)]
 pub struct Market {
     /// In the order of the text.
-    products: Vec<Product>,
+    products: Array<Product>,
     /// What the products take and give, each product's after those of the one before it.
-    links: Vec<Link>,
+    links: Array<Link>,
     things: Table,
     /// The names of all things, one after another.
-    names: String,
-    /// For each thing, where its name ends there, and the last link by which a product takes it.
-    ends: Vec<(u32, u32)>,
+    names: Array<u8>,
+    ends: Array<Thing>,
     /// The products that take nothing.
-    sources: Vec<u32>,
-    /// For each product that people judged, what each of them said, the latest last.
-    voices: HashMap<u32, BTreeMap<String, Vec<Voice>>>,
-    /// For each of those, how many more speak for it than against it.
-    scores: HashMap<u32, i64>,
+    sources: Array<u32>,
+    /// Who said something of a product. There is an entry for each person and product.
+    judges: Table,
+    people: Array<Person>,
+    voices: Array<Said>,
+}
+
+#[derive(Clone, Copy, Pod, Zeroable)]
+#[repr(C)]
+struct Thing {
+    /// Where its name ends in the names.
+    end: u32,
+    /// The last link by which a product takes it, or [`NONE`].
+    last: u32,
+}
+
+#[derive(Clone, Copy, Pod, Zeroable)]
+#[repr(C)]
+struct Person {
+    product: u32,
+    /// Where the person's name stands in the text.
+    name: u32,
+    /// The last thing that they said of the product, or [`NONE`].
+    said: u32,
+    /// Another one who said something of it, or [`NONE`].
+    next: u32,
+}
+
+#[derive(Clone, Copy, Pod, Zeroable)]
+#[repr(C)]
+struct Said {
+    /// The position of the statement.
+    at: u32,
+    /// 1 for the product, -1 against it, and 0 if it was taken back.
+    worth: i32,
+    /// What the same person said before, or [`NONE`].
+    before: u32,
 }
 
 /// What a statement says of a product.
-#[derive(Clone, Copy, PartialEq)]
-pub struct Voice {
-    /// The position of the statement.
+pub struct Voice<'a> {
+    pub who: &'a str,
+    /// The positions of that name and of the statement.
+    pub who_at: u32,
     pub at: u32,
     pub good: bool,
 }
 
+#[derive(Clone, Copy, Pod, Zeroable)]
+#[repr(C)]
 struct Product {
     name: u32,
     /// [`RETRACTED`], if it is sold no more.
@@ -49,8 +84,14 @@ struct Product {
     /// Where its links begin: first what it takes, then what it gives.
     takes: u32,
     gives: u32,
+    /// How many more people speak for it than against it.
+    score: i32,
+    /// The last one who said something of it, or [`NONE`].
+    people: u32,
 }
 
+#[derive(Clone, Copy, Pod, Zeroable)]
+#[repr(C)]
 struct Link {
     thing: u32,
     /// The link before this one by which a product takes the same thing, or [`NONE`].
@@ -71,6 +112,13 @@ pub struct Plan {
 type Best = HashMap<u32, (u64, Option<u32>)>;
 
 impl Market {
+    pub fn parts(&mut self) -> Vec<&mut dyn Part> {
+        let mut parts: Vec<&mut dyn Part> = vec![&mut self.products, &mut self.links, &mut self.names, &mut self.ends];
+        parts.extend([&mut self.sources as &mut dyn Part, &mut self.people, &mut self.voices]);
+        parts.extend(self.things.parts().into_iter().chain(self.judges.parts()));
+        parts
+    }
+
     /// Takes in a product, whose line starts at this position of the text.
     pub fn add(&mut self, at: u64, line: &str, product: &Statement) {
         let name = at + (product.name.as_ptr() as usize - line.as_ptr() as usize) as u64;
@@ -78,8 +126,8 @@ impl Market {
         let takes = self.links.len();
         for word in &product.takes {
             let thing = self.number(word);
-            if !self.links[takes..].iter().any(|link| link.thing == thing) {
-                let next = std::mem::replace(&mut self.ends[thing as usize].1, self.links.len() as u32);
+            if !self.links.slice(takes..self.links.len()).iter().any(|link| link.thing == thing) {
+                let next = std::mem::replace(&mut self.ends[thing as usize].last, self.links.len() as u32);
                 self.links.push(Link { thing, next });
             }
         }
@@ -92,7 +140,8 @@ impl Market {
             self.sources.push(number);
         }
         let cost = product.cost.unwrap_or(0) as u32;
-        self.products.push(Product { name: name as u32, cost, takes: takes as u32, gives: gives as u32 });
+        let (name, takes, gives) = (name as u32, takes as u32, gives as u32);
+        self.products.push(Product { name, cost, takes, gives, score: 0, people: NONE });
     }
 
     /// Sells the product whose line starts here no more.
@@ -108,58 +157,98 @@ impl Market {
 
     /// Takes in, or takes back, what somebody says of the product whose line starts here. Only the
     /// last thing that they say counts.
-    pub fn judge(&mut self, product: u64, who: &str, voice: Voice, take_back: bool) {
+    pub fn judge(&mut self, text: &Text, product: u64, voice: &Voice, take_back: bool) {
         let product = self.product(product);
-        let said = self.voices.entry(product).or_default().entry(who.into()).or_default();
-        let worth = |said: &[Voice]| said.last().map_or(0, |voice| if voice.good { 1 } else { -1 });
-        let before = worth(said);
+        let key = format!("{product} {}", voice.who);
+        let found = self.judges.find(&key, |person| {
+            let Person { product: judged, name, .. } = self.people[person as usize];
+            judged == product && text.word(name.into()).is_ok_and(|name| name == voice.who)
+        });
+        let person = found.unwrap_or_else(|| {
+            let next = std::mem::replace(&mut self.products[product as usize].people, self.people.len() as u32);
+            self.people.push(Person { product, name: voice.who_at, said: NONE, next });
+            self.judges.push(&key)
+        });
+        let last = self.people[person as usize].said;
+        let before = self.worth(last);
         if take_back {
-            said.retain(|other| *other != voice);
+            let mut said = last;
+            while said != NONE && self.voices[said as usize].at != voice.at {
+                said = self.voices[said as usize].before;
+            }
+            if said != NONE {
+                self.voices[said as usize].worth = 0;
+            }
         } else {
-            said.push(voice);
+            self.people[person as usize].said = self.voices.len() as u32;
+            self.voices.push(Said { at: voice.at, worth: if voice.good { 1 } else { -1 }, before: last });
         }
-        *self.scores.entry(product).or_default() += worth(said) - before;
+        let now = self.worth(self.people[person as usize].said);
+        self.products[product as usize].score += now - before;
+    }
+
+    /// What the last of these that wasn't taken back is worth.
+    fn worth(&self, mut said: u32) -> i32 {
+        while said != NONE {
+            let Said { worth, before, .. } = self.voices[said as usize];
+            if worth != 0 {
+                return worth;
+            }
+            said = before;
+        }
+        0
     }
 
     /// Who speaks for the product whose line starts here, and who against it.
-    pub fn rating(&self, product: u64) -> (Vec<&str>, Vec<&str>) {
-        let voices = self.voices.get(&self.product(product)).into_iter().flatten();
-        let last = voices.filter_map(|(who, said)| Some((who.as_str(), said.last()?.good)));
-        let (good, bad): (Vec<_>, Vec<_>) = last.partition(|(_, good)| *good);
-        let names = |part: Vec<(_, _)>| part.into_iter().map(|(who, _)| who).collect();
-        (names(good), names(bad))
+    pub fn rating(&self, text: &Text, product: u64) -> (Vec<String>, Vec<String>) {
+        let (mut good, mut bad) = (Vec::new(), Vec::new());
+        let mut next = self.products[self.product(product) as usize].people;
+        while next != NONE {
+            let person = self.people[next as usize];
+            let name = || text.word(person.name.into()).unwrap_or_default();
+            match self.worth(person.said) {
+                0 => {}
+                1 => good.push(name()),
+                _ => bad.push(name()),
+            }
+            next = person.next;
+        }
+        good.sort();
+        bad.sort();
+        (good, bad)
     }
 
     /// Is it sold, and well enough liked?
     fn fits(&self, product: u32, liked: Option<u64>) -> bool {
-        let score = || self.scores.get(&product).copied().unwrap_or(0);
-        self.products[product as usize].cost != RETRACTED && liked.is_none_or(|least| score() >= least as i64)
+        let product = self.products[product as usize];
+        product.cost != RETRACTED && liked.is_none_or(|least| i64::from(product.score) >= least as i64)
     }
 
     /// The number of a thing, which is new if no product had it before.
     fn number(&mut self, name: &str) -> u32 {
         self.find(name).unwrap_or_else(|| {
-            self.names += name;
-            self.ends.push((self.names.len() as u32, NONE));
+            self.names.extend(name.as_bytes());
+            self.ends.push(Thing { end: self.names.len() as u32, last: NONE });
             self.things.push(name)
         })
     }
 
     fn find(&self, name: &str) -> Option<u32> {
         self.things.find(name, |thing| {
-            let end = self.ends[thing as usize].0 as usize;
-            let start = if thing == 0 { 0 } else { self.ends[thing as usize - 1].0 as usize };
-            self.names[start..end] == *name
+            let end = self.ends[thing as usize].end as usize;
+            let start = if thing == 0 { 0 } else { self.ends[thing as usize - 1].end as usize };
+            self.names.slice(start..end) == name.as_bytes()
         })
     }
 
     fn takes(&self, product: u32) -> Range<usize> {
-        let product = &self.products[product as usize];
+        let product = self.products[product as usize];
         product.takes as usize..product.gives as usize
     }
 
     fn gives(&self, product: u32) -> Range<usize> {
-        let end = self.products.get(product as usize + 1).map_or(self.links.len(), |next| next.takes as usize);
+        let next = product as usize + 1;
+        let end = if next < self.products.len() { self.products[next].takes as usize } else { self.links.len() };
         self.products[product as usize].gives as usize..end
     }
 
@@ -167,7 +256,7 @@ impl Market {
     fn takers(&self, thing: u32) -> impl Iterator<Item = u32> {
         let link = |at: u32| (at != NONE).then_some(at);
         let links =
-            std::iter::successors(link(self.ends[thing as usize].1), move |at| link(self.links[*at as usize].next));
+            std::iter::successors(link(self.ends[thing as usize].last), move |at| link(self.links[*at as usize].next));
         links.map(|at| self.products.partition_point(|product| product.takes <= at) as u32 - 1)
     }
 
@@ -199,11 +288,11 @@ impl Market {
         let mut queue: BinaryHeap<_> = has.map(|thing| Reverse((0, thing, None))).collect();
         let offer = |queue: &mut BinaryHeap<_>, product: u32, paid: u64| {
             let cost = paid.saturating_add(self.products[product as usize].cost.into());
-            let gives = &self.links[self.gives(product)];
+            let gives = self.links.slice(self.gives(product));
             queue.extend(gives.iter().map(|link| Reverse((cost, link.thing, Some(product)))));
         };
-        let sold = self.sources.iter().filter(|source| self.fits(**source, liked));
-        sold.for_each(|source| offer(&mut queue, *source, 0));
+        let sold = (0..self.sources.len()).map(|at| self.sources[at]).filter(|source| self.fits(*source, liked));
+        sold.for_each(|source| offer(&mut queue, source, 0));
         let mut open: HashSet<u32> = goals.iter().copied().collect();
         while !open.is_empty()
             && let Some(Reverse((cost, thing, giver))) = queue.pop()
@@ -239,7 +328,7 @@ impl Market {
                 order.push(product);
             } else {
                 stack.push((product, true));
-                stack.extend(self.links[self.takes(product)].iter().filter_map(|link| giver(link.thing)));
+                stack.extend(self.links.slice(self.takes(product)).iter().filter_map(|link| giver(link.thing)));
             }
         }
         order

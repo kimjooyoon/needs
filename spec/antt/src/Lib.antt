@@ -3,58 +3,27 @@
 pub mod Language
 pub mod Graph
 
---@doc README.md 10
--- # Needs Language
---
--- 수요, 상품, 증거를 한 줄에 하나씩 적는 언어와, 그 문서에 질문하는 도구입니다. [WTN](https://github.com/kimjooyoon/wtn)의 계획을 실행 가능한 프로그램으로 옮긴 첫 부분입니다.
---
--- ```text
--- complaint slow-reports by mina "주간 보고서를 만드는 데 하루가 걸린다"
--- need weekly-report by scout from slow-reports has email wants report cost<=20
--- product mail-export by acme takes email gives pdf cost=2
--- product cheap-ocr by bora takes pdf gives table cost=3
--- product writer by chan takes table gives report cost=5
--- ```
---
--- 상품은 가진 것(`takes`)을 다른 것(`gives`)으로 바꿉니다. 그래서 탐색 하나로 여러 질문에 답합니다.
---
--- | 질문 | 답 |
--- |---|---|
--- | `solve NEED` | 수요를 해결하는 상품의 조합과 비용 |
--- | `order NEED` | 같은 조합을 [deals](https://github.com/kimjooyoon/deals) 문서에 바로 넣을 수 있는 보상 제안으로 |
--- | `gaps` | 아무도 만들지 못하는 것과, 그것을 기다리는 수요 |
--- | `uses PRODUCT` | 이 상품이 해결에 쓰이는 수요 |
--- | `rating PRODUCT` | 이 상품을 추천한 사람과 반대한 사람 |
--- | `why NAME` | 근거가 된 문장과, 그에 대한 증거 |
--- | `find WORDS`, `count` | 검색과 집계 |
---
--- ```sh
--- cargo run --release -- examples/report.needs solve weekly-report
--- ```
---
--- ## 평판
---
--- 수요에 `liked=2`를 적으면, 추천이 반대보다 두 명 이상 많은 상품만 고릅니다. `executed` 이상의 증거는 추천이고, 상품에 대한 불평은 반대입니다. 한 사람의 마지막 말만 세고, 만든 사람의 말은 세지 않습니다. [deals](https://github.com/kimjooyoon/deals)의 `records` 질문이 구매자의 거래 기록을 이런 문장으로 바꿔 줍니다.
---
--- 한 사람이 이름을 여러 개 쓰면 평판을 꾸밀 수 있습니다. 키를 추가하는 관리자가 막아야 합니다.
---
--- ## 에이전트에 연결하기
---
--- `needs FILE mcp`는 같은 질문들과 문장 추가(`add`)를 [MCP](https://modelcontextprotocol.io) 도구로 제공합니다. 답은 모두 JSON입니다.
---
--- ## 보장과 한계
---
--- - 문서는 늘어나기만 하고 과거 문장은 지워지지 않습니다({{def Graph.history_is_kept}}).
--- - 불평은 증거로 취급되지 않습니다({{def Language.complaint_is_not_evidence}}).
--- - 문장의 종류와 검증 수준은 {{file spec/antt/src/Language.antt}}에서 생성됩니다. 탐색 프로그램 자체는 증명한 것이 아니라 무작위 시장에서 단순한 계산과 비교해 시험했습니다.
--- - 여러 수요나 단계가 같은 상품을 함께 쓰는 경우, 찾은 조합이 가장 싸지 않을 수 있습니다.
--- - 문장은 파일에 두고 메모리에는 위치만 둡니다. 문장 20만 개(11MB)에 질문할 때 메모리 약 14MiB를 씁니다. 문서 하나는 4GiB까지입니다.
--- - 서로 믿지 않는 참여자가 쓰는 문서는 `needs FILE key NAME`으로 시작합니다. 그러면 문장마다 작성자(`by`)의 서명이 붙고, 남의 이름으로 적거나 취소할 수 없습니다. 첫 줄에 키가 없는 문서에서는 작성자를 확인하지 않습니다. 방식은 [lines](https://github.com/kimjooyoon/lines)에 있습니다.
-
 --@doc AGENTS.md 10
--- Run `cargo formal status`, and do what it says under `next`. `cargo run --release` lists the questions.
---
--- Files that say "Generated" on top come from the formal sources that they name. Write tools in Rust.
+-- `target/release/needs` prints the questions as JSON. `cargo formal help` gives the tools for work on this repository, as JSON. Files that say "Generated" come from the sources they name. After a change: `cargo formal ship MESSAGE`. Write tools in Rust.
 
 --@doc CLAUDE.md 10
 -- @AGENTS.md
+
+--@doc README.md 10
+-- # needs
+--
+-- Needs, products and evidence, one statement on a line, and the search for products that satisfy a need. Part of [WTN](https://github.com/kimjooyoon/wtn).
+--
+-- ```text
+-- complaint slow-reports by mina "The weekly report takes a day"
+-- need weekly-report by scout from slow-reports has email wants report cost<=20 liked=1
+-- product mail-export by acme takes email gives pdf cost=2
+-- product writer by chan takes pdf gives report cost=5
+-- ```
+--
+-- `needs` prints the questions as JSON, `needs FILE solve weekly-report` answers one, `needs FILE batch -` many, and `needs FILE mcp` serves them. `order` gives statements for [deals](https://github.com/kimjooyoon/deals), and `records` there gives evidence for `liked=N`: the people for a product less those against it.
+--
+-- - Proved: history is kept ({{def Graph.history_is_kept}}); a complaint is no evidence ({{def Language.complaint_is_not_evidence}}).
+-- - Tested against a simple search on random markets, not proved: the answers.
+-- - A plan may not be the cheapest if several of its steps use the same product.
+-- - Authors are checked only in signed documents ([lines](https://github.com/kimjooyoon/lines)). One person with several keys can make up a reputation.
