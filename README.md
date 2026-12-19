@@ -11,7 +11,7 @@ product mail-export by acme takes email gives pdf cost=2
 product writer by chan takes pdf gives report cost=5
 ```
 
-`needs` prints the questions as JSON, `needs FILE solve weekly-report` answers one, `needs FILE batch -` many, and `needs FILE mcp` serves them. `order` gives statements for [deals](https://github.com/kimjooyoon/deals), and `records` there gives evidence for `liked=N`: the people for a product less those against it.
+`needs` lists the questions, `needs FILE solve weekly-report` answers one, `needs FILE batch -` many, and `needs FILE mcp` serves them. `order` gives statements for [deals](https://github.com/kimjooyoon/deals), and `records` there gives evidence for `liked=N`: the people for a product less those against it.
 
 - Proved: history is kept ([`history_is_kept`](spec/antt/src/Graph.antt)); a complaint is no evidence ([`complaint_is_not_evidence`](spec/antt/src/Language.antt)).
 - Tested against a simple search on random markets, not proved: the answers.

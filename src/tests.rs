@@ -208,8 +208,8 @@ fn nobody_speaks_for_another() {
     assert!(eve.add("retract report by eve").is_err());
     eve.add("product p by eve gives pdf cost=1").unwrap();
     // The answers don't show signatures.
-    assert!(TOOL.ask(&mut store, "why", "report").unwrap().contains(r#""text":"Every week""#));
-    assert!(TOOL.ask(&mut store, "solve", "report").unwrap().contains(r#""buy":["p"]"#));
+    assert!(TOOL.ask(&mut store, "why", "report").unwrap().contains(r#"text "Every week""#));
+    assert!(TOOL.ask(&mut store, "solve", "report").unwrap().contains("buy [p]"));
     std::fs::remove_file(&file).unwrap();
     _ = [ours, theirs].map(|folder| std::fs::remove_dir_all(folder).unwrap());
 }
