@@ -9,7 +9,7 @@ mod names;
 #[cfg(test)]
 mod tests;
 
-pub use ask::{Held, TOOL, offers};
+pub use ask::{Held, TOOL, names, offers};
 pub use lang::{Document, Statement};
 
 /// One answer of the tool, for programs.

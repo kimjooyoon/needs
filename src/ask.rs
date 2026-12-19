@@ -94,6 +94,11 @@ fn order(document: &Document, name: &str) -> Result<Value, String> {
     Ok(offers(document, name, &Held::default(), |_, _, _| true)?.join("\n").into())
 }
 
+/// A name, and what to take instead if somebody else has it. Otherwise whoever is faster could keep others from speaking.
+pub fn names(name: &str) -> impl Iterator<Item = String> {
+    std::iter::once(name.to_string()).chain((1..).map(move |i| format!("{name}.{i}")))
+}
+
 /// What was bought for a need already.
 #[derive(Default)]
 pub struct Held {
@@ -141,10 +146,7 @@ pub fn offers(
             _ if product.by == payer => format!("# {step} is {payer}'s own"),
             0 if is_known() => format!("# {step} of {} costs nothing", product.by),
             0 => {
-                // (somebody may have taken the first name)
-                let names = std::iter::once(String::new()).chain((1..).map(|i| format!(".{i}")));
-                let mut names = names.map(|end| format!("{name}.{step}{end}"));
-                let free = names.find(|name| document.get(name, |_, _| ()).is_none()).unwrap_or_default();
+                let free = names(&format!("{name}.{step}")).find(|name| document.get(name, |_, _| ()).is_none()).unwrap_or_default();
                 let by = product.by;
                 format!("# add complaint {free} by {payer} about {step} # only if {by} doesn't give it for nothing, as they say")
             }
