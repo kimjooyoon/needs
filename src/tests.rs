@@ -2,6 +2,7 @@
 
 use std::collections::HashMap;
 
+use lines::dice::{Dice, rounds};
 use lines::{Document as _, Store, Text};
 
 use crate::ask::TOOL;
@@ -45,25 +46,15 @@ fn plan(document: &Document, has: &[String], wants: &[String]) -> Result<Plan, V
     document.plan(&need)
 }
 
-/// A small random number generator, so that a failure can be repeated.
-struct Dice(u64);
-
-impl Dice {
-    fn roll(&mut self, sides: u64) -> u64 {
-        self.0 = self.0.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
-        (self.0 >> 33) % sides
-    }
-
-    fn things(&mut self, most: u64) -> Vec<String> {
-        (0..self.roll(most + 1)).map(|_| format!("t{}", self.roll(7))).collect()
-    }
+fn things(dice: &mut Dice, most: u64) -> Vec<String> {
+    (0..dice.roll(most + 1)).map(|_| format!("t{}", dice.roll(7))).collect()
 }
 
 /// A random market, in which some products take nothing, give nothing, cost nothing or go in circles.
 fn random_market(dice: &mut Dice) -> String {
     let mut text = String::new();
     for product in 0..1 + dice.roll(9) {
-        let (takes, gives, cost) = (dice.things(3).join(" "), dice.things(2).join(" "), dice.roll(5));
+        let (takes, gives, cost) = (things(dice, 3).join(" "), things(dice, 2).join(" "), dice.roll(5));
         text += &format!("product p{product} by x takes {takes} gives {gives} cost={cost}\n");
     }
     text
@@ -93,16 +84,15 @@ fn slow_costs(products: &[Product], has: &[String]) -> HashMap<String, u64> {
 
 #[test]
 fn plans_work_and_agree_with_a_slow_search() {
-    let mut dice = Dice(7);
-    let mut solved = 0;
-    for _ in 0..20_000 {
-        let text = random_market(&mut dice);
+    let [solved] = rounds(20_000, |_, dice| {
+        let mut solved = 0;
+        let text = random_market(dice);
         let gone = ["p0", "p3"].map(|gone| (text.contains(&format!("product {gone} ")) && dice.roll(3) == 0, gone));
         let gone: String =
             gone.iter().filter(|(gone, _)| *gone).map(|(_, gone)| format!("retract {gone} by x\n")).collect();
         let document = parse(&(text + &gone)).unwrap();
         let products = products(&document);
-        let (has, wants) = (dice.things(2), dice.things(2));
+        let (has, wants) = (things(dice, 2), things(dice, 2));
         let costs = slow_costs(&products, &has);
         match plan(&document, &has, &wants) {
             Err(lacking) => {
@@ -123,10 +113,11 @@ fn plans_work_and_agree_with_a_slow_search() {
                 assert_eq!(paid, plan.cost);
                 // For one thing the search is exact but for what is shared; it is never dearer.
                 assert!(plan.cost <= wants.iter().map(|thing| costs[thing]).sum(), "{products:?} {wants:?} {plan:?}");
-                solved += usize::from(!plan.steps.is_empty());
+                solved += u64::from(!plan.steps.is_empty());
             }
         }
-    }
+        [solved]
+    });
     assert!(solved > 1000, "{solved}");
 }
 
@@ -216,11 +207,9 @@ fn nobody_speaks_for_another() {
 
 #[test]
 fn only_what_is_liked_is_bought() {
-    let mut dice = Dice(3);
-    let mut differ = 0;
-    for _ in 0..8_000 {
+    let [differ] = rounds(8_000, |_, dice| {
         // Who said what last of each product, kept apart from the document.
-        let market = random_market(&mut dice);
+        let market = random_market(dice);
         let count = market.lines().count();
         let mut text = market.clone();
         let mut said: Vec<(usize, String, i64, bool)> = Vec::new();
@@ -251,15 +240,15 @@ fn only_what_is_liked_is_bought() {
             .filter(|(i, _)| score(*i) >= least as i64)
             .map(|(_, l)| format!("{l}\n"))
             .collect();
-        let need = format!("need n by buyer has {} wants {}", dice.things(2).join(" "), dice.things(2).join(" "));
+        let need = format!("need n by buyer has {} wants {}", things(dice, 2).join(" "), things(dice, 2).join(" "));
         let solve = |text: String| {
             let document = parse(&text).unwrap();
             document.get("n", |need, _| document.plan(need).map(|plan| (plan.steps, plan.cost))).unwrap()
         };
         let (all, some) = (solve(format!("{text}{need} liked={least}\n")), solve(format!("{liked}{need}\n")));
         assert_eq!(all, some, "{text}{need} liked={least}");
-        differ += usize::from(some != solve(format!("{market}{need}\n")));
-    }
+        [u64::from(some != solve(format!("{market}{need}\n")))]
+    });
     assert!(differ > 500, "{differ}");
 }
 
@@ -300,8 +289,7 @@ fn what_is_kept_is_what_is_written() {
 #[test]
 fn only_what_a_change_concerns_is_planned_again() {
     use lines::Document as _;
-    let mut dice = Dice(11);
-    for round in 0..150 {
+    rounds(150, |round, dice| {
         let mut text = String::new();
         let mut document = parse("").unwrap();
         let (mut names, mut products, mut needs) = (Vec::new(), Vec::new(), Vec::new());
@@ -369,7 +357,8 @@ fn only_what_a_change_concerns_is_planned_again() {
                 "{product}\n{text}"
             );
         }
-    }
+        []
+    });
 }
 
 /// What a diff says against two documents that are read afresh, one without the statements and one with them.

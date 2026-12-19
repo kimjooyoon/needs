@@ -14,3 +14,6 @@ lines = { git = "https://github.com/kimjooyoon/lines" }
 
 [profile.release]
 overflow-checks = true
+
+[profile.dev]
+opt-level = 1
