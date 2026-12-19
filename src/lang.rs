@@ -336,6 +336,12 @@ impl Document {
         self.market.plan(&self.text, need, |product| need.liked.is_none_or(|least| is_liked(least, product)))
     }
 
+    /// How many more people speak for a product than against it, of those that count.
+    pub fn score(&self, product: u32, counts: impl Fn(&Statement, &Statement) -> Option<bool>) -> i64 {
+        let said = |s: &Statement, at| counts(s, &parse_line(&self.text.line(at).ok()?).ok()??);
+        self.product(product, |s| self.market.score(product, |at| said(s, at))).unwrap_or(0)
+    }
+
     /// The same, with only some of the products, and only some of what is said of them. What is known of each product is
     /// kept for the next needs of the same person.
     pub fn plan_with(
@@ -345,16 +351,9 @@ impl Document {
         takes: impl Fn(&Statement) -> bool,
         counts: impl Fn(&Statement, &Statement) -> Option<bool>,
     ) -> Result<Plan, Vec<String>> {
-        let score = |product, s: &Statement| {
-            self.market.score(product, |said| {
-                let said = self.text.line(said).ok()?;
-                counts(s, &parse_line(&said).ok()??)
-            })
-        };
-        let is_taken =
-            |product, s: &Statement| takes(s) && need.liked.is_none_or(|least| score(product, s) >= least as i64);
+        let is_liked = |product| need.liked.is_none_or(|least| self.score(product, &counts) >= least as i64);
         let takes = |product| {
-            let look = || self.product(product, |s| is_taken(product, s)).unwrap_or(false);
+            let look = || self.product(product, &takes).unwrap_or(false) && is_liked(product);
             *known.borrow_mut().entry((product, need.liked)).or_insert_with(look)
         };
         self.market.plan(&self.text, need, takes)

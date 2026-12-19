@@ -86,15 +86,23 @@ pub fn offers(
         };
         let plan = document.plan_with(&need, known, takes, &counts).map_err(|lacking| {
             let anybody = Statement { liked: None, ..need.clone() };
-            let who = if document.plan_with(&anybody, known, takes, &counts).is_ok() {
-                "nobody with enough praise (1 for each buyer who paid, less 1 for each who complains or won a dispute)"
+            let mut scores = String::new();
+            let who = if let Ok(plan) = document.plan_with(&anybody, known, takes, &counts) {
+                let score =
+                    |(step, product): (&String, &u32)| format!("{step} has {}", document.score(*product, &counts));
+                let all: Vec<String> = plan.steps.iter().zip(&plan.products).take(LACKING).map(score).collect();
+                scores = format!(
+                    ": {} (1 for each buyer who paid, less 1 for each who complains or won a dispute)",
+                    all.join(", ")
+                );
+                &format!("nobody with praise {}", need.liked.unwrap_or(0))
             } else if document.plan(&anybody).is_ok() {
                 "nobody who could take an offer now"
             } else {
                 "nobody"
             };
             let more = if lacking.len() > LACKING { " and more" } else { "" };
-            format!("{who} makes {}{more}", lacking[..lacking.len().min(LACKING)].join(", "))
+            format!("{who} makes {}{more}{scores}", lacking[..lacking.len().min(LACKING)].join(", "))
         })?;
         Ok::<_, String>((need.by.to_string(), need.budget, plan))
     })??;
