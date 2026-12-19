@@ -89,13 +89,21 @@ fn solve(document: &Document, name: &str) -> Result<Value, String> {
 }
 
 fn order(document: &Document, name: &str) -> Result<Value, String> {
-    Ok(offers(document, name)?.join("\n").into())
+    Ok(offers(document, name, |_, _, _| true)?.join("\n").into())
 }
 
-/// The products that meet a need, as offers to their makers.
-pub fn offers(document: &Document, name: &str) -> Result<Vec<String>, String> {
+/// The products that meet a need, as offers to their makers. `can` says of a product, its maker and its cost whether
+/// the maker can take the offer now; one who can't is passed over.
+pub fn offers(document: &Document, name: &str, can: impl Fn(&str, &str, u64) -> bool) -> Result<Vec<String>, String> {
     let (payer, budget, plan) = get(document, name, "need", |need| {
-        let plan = document.plan(need).map_err(|lacking| format!("nobody makes {}", lacking.join(", ")))?;
+        let takes = |s: &Statement| {
+            let cost = s.cost.unwrap_or(0);
+            cost == 0 || s.by == need.by || can(s.name, s.by, cost)
+        };
+        let plan = document.plan_with(need, takes).map_err(|lacking| {
+            let who = if document.plan(need).is_ok() { "nobody who could take an offer now" } else { "nobody" };
+            format!("{who} makes {}", lacking.join(", "))
+        })?;
         Ok::<_, String>((need.by.to_string(), need.budget, plan))
     })??;
     if let Some(budget) = budget.filter(|budget| plan.cost > *budget) {

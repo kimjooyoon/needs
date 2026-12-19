@@ -408,14 +408,15 @@ impl Market {
     /// things that nobody makes. A product that several steps build on is paid
     /// once, so the plan costs at most what the search added up, and may not be
     /// the cheapest of all.
-    pub fn plan(&self, text: &Text, need: &Statement) -> Result<Plan, Vec<String>> {
+    pub fn plan(&self, text: &Text, need: &Statement, takes: impl Fn(u32) -> bool) -> Result<Plan, Vec<String>> {
         let Statement { has, wants, .. } = need;
         let wanted: Vec<&str> = wants.iter().filter(|thing| !has.contains(thing)).copied().collect();
         let made = |thing: &u32| self.ends[*thing as usize].given != NONE;
         let goals: Vec<Option<u32>> = wanted.iter().map(|thing| self.find(thing).filter(made)).collect();
         let known: Vec<u32> = goals.iter().flatten().copied().collect();
-        let best = self
-            .reach(has.iter().filter_map(|thing| self.find(thing)), &known, |product| self.fits(text, product, need));
+        let best = self.reach(has.iter().filter_map(|thing| self.find(thing)), &known, |product| {
+            self.fits(text, product, need) && takes(product)
+        });
         let lacking = wanted.iter().zip(&goals).filter(|(_, goal)| goal.is_none_or(|goal| !best.contains_key(&goal)));
         let lacking: Vec<String> = lacking.map(|(thing, _)| thing.to_string()).collect();
         if !lacking.is_empty() {

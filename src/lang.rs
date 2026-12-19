@@ -342,7 +342,16 @@ impl Document {
 
     /// The products that meet a need, or else the things that nobody makes.
     pub fn plan(&self, need: &Statement) -> Result<Plan, Vec<String>> {
-        self.market.plan(&self.text, need)
+        self.market.plan(&self.text, need, |_| true)
+    }
+
+    /// The same, with only some of the products.
+    pub fn plan_with(&self, need: &Statement, takes: impl Fn(&Statement) -> bool) -> Result<Plan, Vec<String>> {
+        let takes = |product| {
+            let name = self.text.word(self.market.name_at(product)).unwrap_or_default();
+            self.get(&name, |s, _| takes(s)).unwrap_or(false)
+        };
+        self.market.plan(&self.text, need, takes)
     }
 
     /// What a line says, if it can be the next one.
