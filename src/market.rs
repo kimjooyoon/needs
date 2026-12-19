@@ -5,43 +5,46 @@
 //! can make, alone or one after another (Knuth's version of Dijkstra's algorithm).
 //! It stops at what the need wants, and costs nothing for the rest of the market.
 
-use std::cell::RefCell;
 use std::cmp::Reverse;
 use std::collections::{BinaryHeap, HashMap, HashSet};
+use std::ops::Range;
 
 use crate::lang::Statement;
+use crate::table::Table;
+use crate::text::Text;
 
 /// The products of a document, ready to search. It grows with the document.
-#[derive(Debug, Default)]
+/// Names aren't in it, but their positions in the text.
+#[derive(Default)]
 pub struct Market {
+    /// In the order of the text.
     products: Vec<Product>,
-    things: HashMap<String, usize>,
-    /// For each thing, the products that take it. A retracted product is in no list.
-    takers: Vec<Vec<usize>>,
+    /// What the products take and give, each product's after those of the one before it.
+    links: Vec<Link>,
+    things: Table,
+    /// For each thing, where its name stands, and the last link by which a product takes it.
+    names: Vec<(u32, u32)>,
     /// The products that take nothing.
-    sources: Vec<usize>,
-    search: RefCell<Search>,
+    sources: Vec<u32>,
 }
 
-#[derive(Debug)]
 struct Product {
-    name: String,
-    cost: u64,
-    /// Without repetitions.
-    takes: Vec<usize>,
-    gives: Vec<usize>,
+    name: u32,
+    /// [`RETRACTED`], if it is sold no more.
+    cost: u32,
+    /// Where its links begin: first what it takes, then what it gives.
+    takes: u32,
+    gives: u32,
 }
 
-/// What one search has found. The next one clears only what this one touched.
-#[derive(Debug, Default)]
-struct Search {
-    /// The cheapest way to each thing: its cost, and the product that gives it, if any has to.
-    best: Vec<Option<(u64, Option<usize>)>>,
-    /// For each product, how many of the things that it takes were found, and what they cost.
-    found: Vec<(usize, u64)>,
-    reached: Vec<usize>,
-    queue: BinaryHeap<Reverse<(u64, usize, Option<usize>)>>,
+struct Link {
+    thing: u32,
+    /// The link before this one by which a product takes the same thing, or [`NONE`].
+    next: u32,
 }
+
+const NONE: u32 = u32::MAX;
+const RETRACTED: u32 = u32::MAX;
 
 #[derive(Debug, PartialEq)]
 pub struct Plan {
@@ -50,98 +53,130 @@ pub struct Plan {
     pub cost: u64,
 }
 
+/// The cheapest way to each thing that was found: its cost, and the product that gives it, if any has to.
+type Best = HashMap<u32, (u64, Option<u32>)>;
+
 impl Market {
-    /// Takes in a product.
-    pub fn add(&mut self, product: &Statement) {
-        let (at, takes, gives) = (self.products.len(), self.number(&product.takes), self.number(&product.gives));
-        takes.iter().for_each(|thing| self.takers[*thing].push(at));
-        if takes.is_empty() {
-            self.sources.push(at);
-        }
-        self.search.get_mut().found.push((0, 0));
-        self.products.push(Product { name: product.name.clone(), cost: product.cost.unwrap_or(0), takes, gives });
-    }
-
-    /// Sells a product no more.
-    pub fn retract(&mut self, name: &str) {
-        if let Some(at) = self.products.iter().position(|product| product.name == name) {
-            self.products[at].takes.iter().for_each(|thing| self.takers[*thing].retain(|taker| *taker != at));
-            self.sources.retain(|source| *source != at);
-            // (a search clears the counts of the takers that it finds, and this is none now)
-            self.search.get_mut().found[at] = (0, 0);
-        }
-    }
-
-    /// The numbers of these things, without repetitions.
-    fn number(&mut self, names: &[String]) -> Vec<usize> {
-        let mut numbers = Vec::with_capacity(names.len());
-        for name in names {
-            let thing = *self.things.entry(name.clone()).or_insert(self.takers.len());
-            if thing == self.takers.len() {
-                self.takers.push(Vec::new());
-                self.search.get_mut().best.push(None);
-            }
-            if !numbers.contains(&thing) {
-                numbers.push(thing);
+    /// Takes in a product, whose line starts at this position of the text.
+    pub fn add(&mut self, text: &Text, at: u64, line: &str, product: &Statement) {
+        let place = |word: &str| (at + (word.as_ptr() as usize - line.as_ptr() as usize) as u64) as u32;
+        let number = self.products.len() as u32;
+        let takes = self.links.len();
+        for word in &product.takes {
+            let thing = self.number(text, word, place(word));
+            if !self.links[takes..].iter().any(|link| link.thing == thing) {
+                let next = std::mem::replace(&mut self.names[thing as usize].1, self.links.len() as u32);
+                self.links.push(Link { thing, next });
             }
         }
-        numbers
+        let gives = self.links.len();
+        for word in &product.gives {
+            let thing = self.number(text, word, place(word));
+            self.links.push(Link { thing, next: NONE });
+        }
+        if takes == gives {
+            self.sources.push(number);
+        }
+        let cost = product.cost.unwrap_or(0) as u32;
+        self.products.push(Product { name: place(product.name), cost, takes: takes as u32, gives: gives as u32 });
+    }
+
+    /// Sells the product whose line starts here no more.
+    pub fn retract(&mut self, at: u64) {
+        let product = self.products.partition_point(|product| u64::from(product.name) < at);
+        self.products[product].cost = RETRACTED;
+    }
+
+    /// The number of a thing, which is new if no product had it before.
+    fn number(&mut self, text: &Text, name: &str, place: u32) -> u32 {
+        self.find(text, name).unwrap_or_else(|| {
+            self.names.push((place, NONE));
+            self.things.push(name)
+        })
+    }
+
+    fn find(&self, text: &Text, name: &str) -> Option<u32> {
+        self.things.find(name, |thing| text.word(self.names[thing as usize].0.into()).is_ok_and(|word| word == name))
+    }
+
+    fn takes(&self, product: u32) -> Range<usize> {
+        let product = &self.products[product as usize];
+        product.takes as usize..product.gives as usize
+    }
+
+    fn gives(&self, product: u32) -> Range<usize> {
+        let end = self.products.get(product as usize + 1).map_or(self.links.len(), |next| next.takes as usize);
+        self.products[product as usize].gives as usize..end
+    }
+
+    /// The products that take a thing, but for those that are retracted.
+    fn takers(&self, thing: u32) -> impl Iterator<Item = u32> {
+        let link = |at: u32| (at != NONE).then_some(at);
+        let links =
+            std::iter::successors(link(self.names[thing as usize].1), move |at| link(self.links[*at as usize].next));
+        let products = links.map(|at| self.products.partition_point(|product| product.takes <= at) as u32 - 1);
+        products.filter(|product| self.products[*product as usize].cost != RETRACTED)
     }
 
     /// The products that get someone who has `has` to all of `wants`, or else the
     /// things that nobody makes. A product that several steps build on is paid
     /// once, so the plan costs at most what the search added up, and may not be
     /// the cheapest of all.
-    pub fn plan(&self, has: &[String], wants: &[String]) -> Result<Plan, Vec<String>> {
-        let number = |name: &String| self.things.get(name.as_str()).copied();
-        let wanted: Vec<&String> = wants.iter().filter(|thing| !has.contains(thing)).collect();
-        let goals: Vec<usize> = wanted.iter().filter_map(|thing| number(thing)).collect();
-        let search = &mut *self.search.borrow_mut();
-        self.reach(search, has.iter().filter_map(number), &goals);
-        let lacking = |thing: &&&String| number(thing).is_none_or(|thing| search.best[thing].is_none());
-        let lacking: Vec<String> = wanted.iter().filter(lacking).map(|thing| thing.to_string()).collect();
-        if lacking.is_empty() { Ok(self.collect(search, &goals)) } else { Err(lacking) }
+    pub fn plan(&self, text: &Text, has: &[&str], wants: &[&str]) -> Result<Plan, Vec<String>> {
+        let wanted: Vec<&str> = wants.iter().filter(|thing| !has.contains(thing)).copied().collect();
+        let goals: Vec<Option<u32>> = wanted.iter().map(|thing| self.find(text, thing)).collect();
+        let known: Vec<u32> = goals.iter().flatten().copied().collect();
+        let best = self.reach(has.iter().filter_map(|thing| self.find(text, thing)), &known);
+        let lacking = wanted.iter().zip(&goals).filter(|(_, goal)| goal.is_none_or(|goal| !best.contains_key(&goal)));
+        let lacking: Vec<String> = lacking.map(|(thing, _)| thing.to_string()).collect();
+        if !lacking.is_empty() {
+            return Err(lacking);
+        }
+        let order = self.order(&best, known);
+        let cost = order.iter().map(|at| u64::from(self.products[*at as usize].cost)).sum();
+        let name = |at: &u32| text.word(self.products[*at as usize].name.into()).unwrap_or_default();
+        Ok(Plan { steps: order.iter().map(name).collect(), cost })
     }
 
     /// Finds the cheapest way to each of `goals`, for someone who has these things.
-    fn reach(&self, search: &mut Search, has: impl Iterator<Item = usize>, goals: &[usize]) {
-        for thing in search.reached.drain(..) {
-            search.best[thing] = None;
-            self.takers[thing].iter().for_each(|taker| search.found[*taker] = (0, 0));
-        }
-        search.queue.clear();
-        search.queue.extend(has.map(|thing| Reverse((0, thing, None))));
-        let offer = |queue: &mut BinaryHeap<_>, product: usize, paid: u64| {
-            let Product { cost, gives, .. } = &self.products[product];
-            queue.extend(gives.iter().map(|thing| Reverse((paid.saturating_add(*cost), *thing, Some(product)))));
+    fn reach(&self, has: impl Iterator<Item = u32>, goals: &[u32]) -> Best {
+        let mut best = Best::new();
+        // For each product, how many of the things that it takes were found, and what they cost.
+        let mut found: HashMap<u32, (usize, u64)> = HashMap::new();
+        let mut queue: BinaryHeap<_> = has.map(|thing| Reverse((0, thing, None))).collect();
+        let offer = |queue: &mut BinaryHeap<_>, product: u32, paid: u64| {
+            let cost = paid.saturating_add(self.products[product as usize].cost.into());
+            let gives = &self.links[self.gives(product)];
+            queue.extend(gives.iter().map(|link| Reverse((cost, link.thing, Some(product)))));
         };
-        self.sources.iter().for_each(|product| offer(&mut search.queue, *product, 0));
-        let mut open = goals.iter().enumerate().filter(|(i, goal)| !goals[..*i].contains(goal)).count();
-        while open > 0
-            && let Some(Reverse((cost, thing, giver))) = search.queue.pop()
+        let sold = self.sources.iter().filter(|source| self.products[**source as usize].cost != RETRACTED);
+        sold.for_each(|source| offer(&mut queue, *source, 0));
+        let mut open: HashSet<u32> = goals.iter().copied().collect();
+        while !open.is_empty()
+            && let Some(Reverse((cost, thing, giver))) = queue.pop()
         {
-            if search.best[thing].is_some() {
+            if best.contains_key(&thing) {
                 continue;
             }
-            search.best[thing] = Some((cost, giver));
-            search.reached.push(thing);
-            open -= usize::from(goals.contains(&thing));
-            for taker in &self.takers[thing] {
-                let (count, paid) = &mut search.found[*taker];
+            best.insert(thing, (cost, giver));
+            open.remove(&thing);
+            for taker in self.takers(thing) {
+                let (count, paid) = found.entry(taker).or_default();
                 *count += 1;
                 *paid = paid.saturating_add(cost);
-                if *count == self.products[*taker].takes.len() {
-                    offer(&mut search.queue, *taker, *paid);
+                if *count == self.takes(taker).len() {
+                    offer(&mut queue, taker, *paid);
                 }
             }
         }
+        best
     }
 
     /// The products behind `goals`, each after those that it builds on.
-    fn collect(&self, search: &Search, goals: &[usize]) -> Plan {
-        let givers = |things: &[usize]| things.iter().filter_map(|t| search.best[*t]?.1).collect::<Vec<_>>();
+    fn order(&self, best: &Best, goals: Vec<u32>) -> Vec<u32> {
+        let giver = |thing: u32| Some((best.get(&thing)?.1?, false));
         let (mut order, mut done) = (Vec::new(), HashSet::new());
-        let mut stack: Vec<(usize, bool)> = givers(goals).into_iter().map(|product| (product, false)).collect();
+        let mut stack: Vec<(u32, bool)> = goals.into_iter().filter_map(giver).collect();
         while let Some((product, ready)) = stack.pop() {
             if done.contains(&product) {
                 continue;
@@ -151,10 +186,9 @@ impl Market {
                 order.push(product);
             } else {
                 stack.push((product, true));
-                stack.extend(givers(&self.products[product].takes).into_iter().map(|giver| (giver, false)));
+                stack.extend(self.links[self.takes(product)].iter().filter_map(|link| giver(link.thing)));
             }
         }
-        let cost = order.iter().map(|at: &usize| self.products[*at].cost).sum();
-        Plan { steps: order.iter().map(|at| self.products[*at].name.clone()).collect(), cost }
+        order
     }
 }

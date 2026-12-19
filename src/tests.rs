@@ -2,14 +2,49 @@
 
 use std::collections::HashMap;
 
-use crate::lang::Document;
+use crate::lang::{Document, Statement};
+use crate::market::Plan;
 use crate::mcp;
 use crate::store::Store;
+use crate::text::Text;
 
 fn parse(text: &str) -> Result<Document, String> {
-    let mut document = Document::default();
-    text.lines().enumerate().try_for_each(|(i, line)| document.add(i + 1, line))?;
-    Ok(document)
+    let mut document = Document::new(Text::Memory(text.into()));
+    let mut result = Ok(());
+    let lines = Text::Memory(text.into());
+    _ = lines.lines(0, |at, line| result = result.clone().and_then(|()| document.add(at, line)));
+    result.map(|()| document)
+}
+
+/// A statement that owns its words.
+#[derive(Debug, Clone, PartialEq)]
+struct Product {
+    name: String,
+    takes: Vec<String>,
+    gives: Vec<String>,
+    cost: u64,
+}
+
+fn products(document: &Document) -> Vec<Product> {
+    let owned = |words: &[&str]| words.iter().map(|word| word.to_string()).collect();
+    let mut products = Vec::new();
+    let look = |s: &Statement, _: usize| {
+        if s.kind == "product" && !s.retracted {
+            let (takes, gives) = (owned(&s.takes), owned(&s.gives));
+            products.push(Product { name: s.name.into(), takes, gives, cost: s.cost.unwrap() });
+        }
+    };
+    document.each(look).unwrap();
+    products
+}
+
+fn plan(document: &Document, has: &[String], wants: &[String]) -> Result<Plan, Vec<String>> {
+    let need = Statement {
+        has: has.iter().map(String::as_str).collect(),
+        wants: wants.iter().map(String::as_str).collect(),
+        ..Statement::default()
+    };
+    document.plan(&need)
 }
 
 /// A small random number generator, so that a failure can be repeated.
@@ -27,28 +62,28 @@ impl Dice {
 }
 
 /// A random market, in which some products take nothing, give nothing, cost nothing or go in circles.
-fn random_market(dice: &mut Dice) -> Document {
+fn random_market(dice: &mut Dice) -> String {
     let mut text = String::new();
     for product in 0..1 + dice.roll(9) {
         let (takes, gives, cost) = (dice.things(3).join(" "), dice.things(2).join(" "), dice.roll(5));
         text += &format!("product p{product} by x takes {takes} gives {gives} cost={cost}\n");
     }
-    parse(&text).unwrap()
+    text
 }
 
 /// The cheapest cost of each thing, by trying every product until nothing changes.
-fn slow_costs(document: &Document, has: &[String]) -> HashMap<String, u64> {
+fn slow_costs(products: &[Product], has: &[String]) -> HashMap<String, u64> {
     let mut costs: HashMap<String, u64> = has.iter().map(|thing| (thing.clone(), 0)).collect();
     loop {
         let before = costs.clone();
-        for product in document.statements.iter().filter(|s| !s.retracted) {
+        for product in products {
             let mut takes = product.takes.clone();
             takes.sort();
             takes.dedup();
             if let Some(sum) = takes.iter().map(|thing| costs.get(thing)).sum::<Option<u64>>() {
                 for thing in &product.gives {
                     let cost = costs.entry(thing.clone()).or_insert(u64::MAX);
-                    *cost = (*cost).min(sum + product.cost.unwrap());
+                    *cost = (*cost).min(sum + product.cost);
                 }
             }
         }
@@ -58,41 +93,63 @@ fn slow_costs(document: &Document, has: &[String]) -> HashMap<String, u64> {
     }
 }
 
+/// Every statement, with its line.
+fn everything(document: &Document) -> Vec<String> {
+    let mut all = Vec::new();
+    document.each(|s, line| all.push(format!("{line} {s:?}"))).unwrap();
+    all
+}
+
+#[test]
+fn lines_are_whole_wherever_the_buffer_ends() {
+    for length in [1, 100, 65_534, 65_535, 65_536, 65_537, 200_000] {
+        let long = "가".repeat(length);
+        let text = format!("{long}\r\n\nlast {long}");
+        let (mut lines, mut at) = (Vec::new(), Vec::new());
+        let reader = Text::Memory(text.clone());
+        let end = reader.lines(0, |start, line| {
+            lines.push(line.to_string());
+            at.push(start);
+        });
+        assert_eq!(end.unwrap(), text.len() as u64);
+        assert_eq!(lines, [long.clone(), String::new(), format!("last {long}")]);
+        assert_eq!(reader.line(at[2]).unwrap(), lines[2]);
+        assert_eq!(reader.word(at[2] + 5).unwrap(), long);
+    }
+}
+
 #[test]
 fn plans_work_and_agree_with_a_slow_search() {
     let mut dice = Dice(7);
     let mut solved = 0;
     for _ in 0..20_000 {
-        let mut document = random_market(&mut dice);
-        // (a search reuses what the one before it left)
-        _ = document.market.plan(&dice.things(3), &dice.things(3));
-        for gone in ["p0", "p3"] {
-            if document.get(gone).is_some() && dice.roll(3) == 0 {
-                document.add(0, &format!("retract {gone} by x")).unwrap();
-            }
-        }
+        let text = random_market(&mut dice);
+        let gone = ["p0", "p3"].map(|gone| (text.contains(&format!("product {gone} ")) && dice.roll(3) == 0, gone));
+        let gone: String =
+            gone.iter().filter(|(gone, _)| *gone).map(|(_, gone)| format!("retract {gone} by x\n")).collect();
+        let document = parse(&(text + &gone)).unwrap();
+        let products = products(&document);
         let (has, wants) = (dice.things(2), dice.things(2));
-        let costs = slow_costs(&document, &has);
-        match document.market.plan(&has, &wants) {
+        let costs = slow_costs(&products, &has);
+        match plan(&document, &has, &wants) {
             Err(lacking) => {
                 assert!(!lacking.is_empty());
-                assert!(lacking.iter().all(|thing| !costs.contains_key(thing)), "{document:?} {has:?} {wants:?}");
+                assert!(lacking.iter().all(|thing| !costs.contains_key(thing)), "{products:?} {has:?} {wants:?}");
             }
             Ok(plan) => {
                 // Buying the products in this order works, and nothing is bought twice.
                 let (mut owned, mut paid) = (has.clone(), 0);
                 for (i, step) in plan.steps.iter().enumerate() {
-                    let product = document.get(step).unwrap();
-                    assert!(!product.retracted);
+                    let product = products.iter().find(|product| product.name == *step).expect("is sold");
                     assert!(!plan.steps[..i].contains(step), "{plan:?}");
-                    assert!(product.takes.iter().all(|thing| owned.contains(thing)), "{document:?} {has:?} {plan:?}");
+                    assert!(product.takes.iter().all(|thing| owned.contains(thing)), "{products:?} {has:?} {plan:?}");
                     owned.extend(product.gives.clone());
-                    paid += product.cost.unwrap();
+                    paid += product.cost;
                 }
-                assert!(wants.iter().all(|thing| owned.contains(thing)), "{document:?} {has:?} {wants:?} {plan:?}");
+                assert!(wants.iter().all(|thing| owned.contains(thing)), "{products:?} {has:?} {wants:?} {plan:?}");
                 assert_eq!(paid, plan.cost);
                 // For one thing the search is exact but for what is shared; it is never dearer.
-                assert!(plan.cost <= wants.iter().map(|thing| costs[thing]).sum(), "{document:?} {wants:?} {plan:?}");
+                assert!(plan.cost <= wants.iter().map(|thing| costs[thing]).sum(), "{products:?} {wants:?} {plan:?}");
                 solved += usize::from(!plan.steps.is_empty());
             }
         }
@@ -128,7 +185,7 @@ fn wrong_statements_are_refused() {
 #[test]
 fn a_retracted_product_is_not_sold() {
     let text = "product p by a gives x cost=1\nneed n by b wants x\n";
-    let solved = |text: &str| parse(text).unwrap().market.plan(&[], &["x".into()]).is_ok();
+    let solved = |text: &str| plan(&parse(text).unwrap(), &[], &["x".into()]).is_ok();
     assert!(solved(text));
     assert!(!solved(&format!("{text}retract p by a")));
 }
@@ -146,7 +203,7 @@ fn a_long_chain_is_planned_fast() {
     let step = |i: usize| format!("product p{i} by a takes t{i} gives t{} cost=1\n", i + 1);
     let document = parse(&(0..100_000).map(step).collect::<String>()).unwrap();
     let start = std::time::Instant::now();
-    assert_eq!(document.market.plan(&["t0".into()], &["t100000".into()]).unwrap().cost, 100_000);
+    assert_eq!(plan(&document, &["t0".into()], &["t100000".into()]).unwrap().cost, 100_000);
     assert!(start.elapsed().as_secs() < 5);
 }
 
@@ -162,7 +219,7 @@ fn agents_that_write_at_once_lose_nothing() {
     let mut store = Store::new(path);
     assert!(store.add("need n0-0 by thief").is_err());
     assert!(store.add("need a by b\nretract n0-0 by a0").is_err());
-    assert_eq!(Store::new(path).read().unwrap().statements.len(), 200);
+    assert_eq!(everything(Store::new(path).read().unwrap()).len(), 200);
     std::fs::remove_file(&file).unwrap();
 }
 
@@ -200,8 +257,8 @@ fn a_kept_document_is_the_same_as_one_read_afresh() {
         "",
     ] {
         std::fs::write(&file, text).unwrap();
-        let fresh = parse(text).map(|d| d.statements).ok();
-        assert_eq!(kept.read().map(|d| d.statements.clone()).ok(), fresh, "{text}");
+        let fresh = parse(text).map(|d| everything(&d)).ok();
+        assert_eq!(kept.read().map(everything).ok(), fresh, "{text}");
     }
     std::fs::remove_file(&file).unwrap();
 }

@@ -7,8 +7,10 @@ mod mcp;
 #[rustfmt::skip]
 mod names;
 mod store;
+mod table;
 #[cfg(test)]
 mod tests;
+mod text;
 
 use std::process::ExitCode;
 

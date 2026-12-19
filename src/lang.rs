@@ -9,84 +9,127 @@
 //! A document only grows. A statement refers to earlier ones, and a wrong one is
 //! retracted by a later one.
 
-use std::collections::HashMap;
+use std::collections::HashSet;
 
-use crate::market::Market;
+use crate::market::{Market, Plan};
 use crate::names::{KINDS, LEVELS};
+use crate::table::Table;
+use crate::text::Text;
 
 #[derive(Debug, Default, Clone, PartialEq)]
-pub struct Statement {
-    pub line: usize,
-    pub kind: String,
-    pub name: String,
-    pub by: String,
-    pub from: Vec<String>,
-    pub about: Vec<String>,
-    pub has: Vec<String>,
-    pub wants: Vec<String>,
-    pub takes: Vec<String>,
-    pub gives: Vec<String>,
+pub struct Statement<'a> {
+    pub kind: &'a str,
+    pub name: &'a str,
+    pub by: &'a str,
+    pub from: Vec<&'a str>,
+    pub about: Vec<&'a str>,
+    pub has: Vec<&'a str>,
+    pub wants: Vec<&'a str>,
+    pub takes: Vec<&'a str>,
+    pub gives: Vec<&'a str>,
     pub cost: Option<u64>,
     pub budget: Option<u64>,
     pub level: usize,
-    pub text: String,
+    pub text: &'a str,
     pub retracted: bool,
 }
 
-#[derive(Debug, Default)]
+/// What is known of a document. The statements stay in the text, and are read from it when they are needed.
 pub struct Document {
-    pub statements: Vec<Statement>,
-    pub market: Market,
-    names: HashMap<String, usize>,
+    pub text: Text,
+    /// Where each statement's line starts. A statement's number is its place here.
+    starts: Vec<u32>,
+    names: Table,
+    retracted: HashSet<u32>,
+    market: Market,
 }
 
 impl Document {
-    pub fn get(&self, name: &str) -> Option<&Statement> {
-        self.names.get(name).map(|at| &self.statements[*at])
+    pub fn new(text: Text) -> Self {
+        let (starts, retracted) = (Vec::new(), HashSet::new());
+        Document { text, starts, names: Table::default(), retracted, market: Market::default() }
     }
 
-    /// The needs that aren't retracted.
-    pub fn needs(&self) -> impl Iterator<Item = &Statement> {
-        self.statements.iter().filter(|s| s.kind == "need" && !s.retracted)
+    /// The number of a statement.
+    fn number(&self, name: &str) -> Option<u32> {
+        let has_name = |line: String| line.split_whitespace().nth(1).is_some_and(|word| word == name);
+        self.names.find(name, |number| self.text.line(self.starts[number as usize].into()).is_ok_and(has_name))
+    }
+
+    /// Shows a statement to `look`, if there is one with this name, with the position of its line.
+    pub fn get<T>(&self, name: &str, look: impl FnOnce(&Statement, u64) -> T) -> Option<T> {
+        let number = self.number(name)?;
+        let at = self.starts[number as usize].into();
+        let line = self.text.line(at).ok()?;
+        let mut statement = parse_line(&line).ok()??;
+        statement.retracted = self.retracted.contains(&number);
+        Some(look(&statement, at))
+    }
+
+    /// Shows every statement to `look`, with the number of its line.
+    pub fn each(&self, mut look: impl FnMut(&Statement, usize)) -> Result<(), String> {
+        let (mut line_number, mut number) = (0, 0);
+        let end = self.text.lines(0, |_, line| {
+            line_number += 1;
+            if number < self.starts.len() as u32
+                && let Ok(Some(mut statement)) = parse_line(line)
+                && statement.kind != "retract"
+            {
+                statement.retracted = self.retracted.contains(&number);
+                number += 1;
+                look(&statement, line_number);
+            }
+        });
+        end.map(|_| ()).map_err(|e| e.to_string())
+    }
+
+    /// The products that meet a need, or else the things that nobody makes.
+    pub fn plan(&self, need: &Statement) -> Result<Plan, Vec<String>> {
+        self.market.plan(&self.text, &need.has, &need.wants)
     }
 
     /// What a line says, if it can be the next one.
-    pub fn check(&self, line: &str) -> Result<Option<Statement>, String> {
+    pub fn check<'a>(&self, line: &'a str) -> Result<Option<Statement<'a>>, String> {
         let Some(statement) = parse_line(line)? else { return Ok(None) };
         for name in statement.from.iter().chain(&statement.about) {
-            if !self.names.contains_key(name) {
+            if self.number(name).is_none() {
                 return Err(format!("{name} isn't defined above"));
             }
         }
-        match self.get(&statement.name) {
+        match self.get(statement.name, |target, _| target.by.to_string()) {
             None if statement.kind == "retract" => Err(format!("{} isn't defined above", statement.name)),
-            Some(target) if statement.kind == "retract" && target.by != statement.by => {
-                Err(format!("only {} can retract {}", target.by, target.name))
+            Some(by) if statement.kind == "retract" && by != statement.by => {
+                Err(format!("only {by} can retract {}", statement.name))
             }
             Some(_) if statement.kind != "retract" => Err(format!("{} is defined already", statement.name)),
             _ => Ok(Some(statement)),
         }
     }
 
-    /// Takes in one more line.
-    pub fn add(&mut self, number: usize, line: &str) -> Result<(), String> {
-        let Some(mut statement) = self.check(line)? else { return Ok(()) };
+    /// Takes in the next line of the text, which starts at this position.
+    pub fn add(&mut self, at: u64, line: &str) -> Result<(), String> {
+        let Some(statement) = self.check(line)? else { return Ok(()) };
+        if at + line.len() as u64 >= u32::MAX.into() {
+            return Err("a document can't be larger than 4 GiB".into());
+        }
         if statement.kind == "retract" {
-            self.statements[self.names[&statement.name]].retracted = true;
-            self.market.retract(&statement.name);
+            let number = self.number(statement.name).ok_or("the file changed meanwhile")?;
+            let is_product = self.get(statement.name, |target, _| target.kind == "product");
+            if self.retracted.insert(number) && is_product == Some(true) {
+                self.market.retract(self.starts[number as usize].into());
+            }
             return Ok(());
         }
-        statement.line = number;
         if statement.kind == "product" {
-            self.market.add(&statement);
+            self.market.add(&self.text, at, line, &statement);
         }
-        self.names.insert(statement.name.clone(), self.statements.len());
-        self.statements.push(statement);
+        self.names.push(statement.name);
+        self.starts.push(at as u32);
         Ok(())
     }
 }
 
-fn parse_line(text: &str) -> Result<Option<Statement>, String> {
+fn parse_line(text: &str) -> Result<Option<Statement<'_>>, String> {
     let (words, text) = match text.split_once('"') {
         Some((words, rest)) => {
             let quoted = rest.trim_end().strip_suffix('"').ok_or("a text ends with `\"`, at the end of the line")?;
@@ -103,7 +146,7 @@ fn parse_line(text: &str) -> Result<Option<Statement>, String> {
         return Err(format!("no kind {kind}: use {} or retract", KINDS.join(", ")));
     }
     let name = name(words.next().ok_or("a name is missing")?)?;
-    let mut statement = Statement { kind: kind.into(), name, text: text.into(), ..Statement::default() };
+    let mut statement = Statement { kind, name, text, ..Statement::default() };
     let mut section = "";
     for word in words {
         if ["by", "from", "about", "has", "wants", "takes", "gives"].contains(&word) {
@@ -140,9 +183,9 @@ fn parse_line(text: &str) -> Result<Option<Statement>, String> {
 }
 
 /// Names and things: letters, digits, dashes and dots.
-fn name(word: &str) -> Result<String, String> {
+fn name(word: &str) -> Result<&str, String> {
     if word.chars().all(|c| c.is_alphanumeric() || c == '-' || c == '.') {
-        return Ok(word.into());
+        return Ok(word);
     }
     Err(format!("{word} isn't a name: use letters, digits, `-` and `.`"))
 }

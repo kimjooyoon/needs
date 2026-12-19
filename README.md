@@ -36,4 +36,5 @@ cargo run --release -- examples/report.needs solve weekly-report
 - 불평은 증거로 취급되지 않습니다([`complaint_is_not_evidence`](spec/antt/src/Language.antt)).
 - 문장의 종류와 검증 수준은 [spec/antt/src/Language.antt](spec/antt/src/Language.antt)에서 생성됩니다. 탐색 프로그램 자체는 증명한 것이 아니라 무작위 시장에서 단순한 계산과 비교해 시험했습니다.
 - 여러 수요나 단계가 같은 상품을 함께 쓰는 경우, 찾은 조합이 가장 싸지 않을 수 있습니다.
+- 문장은 파일에 두고 메모리에는 위치만 둡니다. 문장 20만 개(11MB)에 질문할 때 메모리 약 14MiB를 씁니다. 문서 하나는 4GiB까지입니다.
 - 작성자 이름(`by`)은 확인하지 않습니다. 서로 믿지 않는 참여자가 쓰려면 서명이 필요합니다.
