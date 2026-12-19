@@ -642,3 +642,41 @@ fn only_who_is_heard_counts() {
         assert!(!is_bought("", 1, "b"));
     }
 }
+
+/// Whoever sells to many would be slow to buy from.
+#[test]
+fn only_as_many_voices_are_asked_as_it_takes() {
+    let said = |i: u32| format!("evidence e{i} by u{i} about p level=purchased\n");
+    let text: String = (0..500).map(said).collect();
+    let text = format!("product p by bob gives a cost=1\n{text}complaint c by eve about p\n");
+    // Some are heard, some only against it, and some not at all.
+    let [met] = rounds(2_000, |_, dice| {
+        let (count, least) = (dice.roll(8), dice.roll(5));
+        let heard: Vec<Option<bool>> =
+            (0..count).map(|_| [None, Some(false), Some(true)][dice.roll(3) as usize]).collect();
+        let kinds = [("evidence", " level=purchased"), ("evidence", " level=purchased"), ("complaint", "")];
+        let said = |i| {
+            let ((kind, level), who) = (kinds[dice.roll(3) as usize], dice.roll(6));
+            format!("{kind} e{i} by u{who} about p{level}\n")
+        };
+        let said: String = (0..count).map(said).collect();
+        let text = format!("product p by bob gives a cost=1\n{said}need n by ann wants a liked={least}\n");
+        let document = parse(&text).unwrap();
+        let counts = |_: &Statement, said: &Statement| heard[said.name[1..].parse::<usize>().unwrap()];
+        let met = document.get("n", |need, _| document.plan_with(need, &Known::default(), |_| true, counts).is_ok());
+        assert_eq!(met, Some(document.score(0, counts) >= least as i64), "{text}{heard:?}");
+        [u64::from(met == Some(true) && least > 0)]
+    });
+    assert!(met > 100, "{met}");
+    for (least, is_met, most) in [(3, true, 5), (499, true, 501), (500, false, 1), (501, false, 1)] {
+        let document = parse(&format!("{text}need n by ann wants a liked={least}\n")).unwrap();
+        let asked = std::cell::RefCell::new(std::collections::HashSet::new());
+        let counts = |_: &Statement, said: &Statement| {
+            asked.borrow_mut().insert(said.name.to_string());
+            Some(true)
+        };
+        let met = document.get("n", |need, _| document.plan_with(need, &Known::default(), |_| true, counts).is_ok());
+        assert_eq!(met, Some(is_met), "{least}");
+        assert!(asked.borrow().len() <= most, "{least}: {}", asked.borrow().len());
+    }
+}
