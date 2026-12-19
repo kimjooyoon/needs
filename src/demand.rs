@@ -1,6 +1,7 @@
 //! What the needs of a document lack. It is kept, and after a change of the market only the needs that the change
 //! can concern are planned again.
 
+use std::collections::HashSet;
 use std::ops::Range;
 
 use bytemuck::{Pod, Zeroable};
@@ -151,14 +152,14 @@ impl Demand {
 
     /// Can one of the changes have another outcome for this need, if it reaches it? If a change can't, the search finds
     /// the same ways as before, so the next change can be judged by what was known before all of them.
-    fn matters(&self, need: usize, cost: &impl Fn(u32) -> u64) -> bool {
+    fn matters(&self, need: usize, judges: &HashSet<u32>, market: &[Change], cost: &impl Fn(u32) -> u64) -> bool {
         let Need { by, horizon, outcome, .. } = self.needs[need];
         let lacks = outcome < TOO_DEAR;
-        (0..self.changed.len()).map(|at| self.changed[at]).any(|Change { product, what, who }| match what {
-            JUDGED => who == by,
-            RETRACTED => lacks || self.buys(need).any(|bought| bought == product),
-            _ => lacks || cost(product) <= horizon.into() || horizon == u32::MAX,
-        })
+        judges.contains(&by)
+            || market.iter().any(|Change { product, what, .. }| match *what {
+                RETRACTED => lacks || self.buys(need).any(|bought| bought == *product),
+                _ => lacks || cost(*product) <= horizon.into() || horizon == u32::MAX,
+            })
     }
 
     fn needs_end(&self, need: usize) -> u32 {
@@ -167,9 +168,14 @@ impl Demand {
 
     /// The needs whose outcome isn't known, or may be another since the last time.
     pub fn open(&self, reach: Option<&Reach>, cost: impl Fn(u32) -> u64) -> Vec<usize> {
+        // (many may say something, and for a need only its own people count)
+        let (judged, market): (Vec<Change>, Vec<Change>) =
+            (0..self.changed.len()).map(|at| self.changed[at]).partition(|change| change.what == JUDGED);
+        let judges = judged.iter().map(|change| change.who).collect();
         let is_open = |need: &usize| {
             self.needs[*need].outcome == UNKNOWN
-                || reach.is_some_and(|reach| self.concerns(*need, reach) && self.matters(*need, &cost))
+                || reach
+                    .is_some_and(|reach| self.concerns(*need, reach) && self.matters(*need, &judges, &market, &cost))
         };
         (0..self.needs.len()).filter(is_open).collect()
     }

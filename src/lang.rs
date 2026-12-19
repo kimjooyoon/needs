@@ -206,7 +206,7 @@ impl Document {
         })
     }
 
-    /// Finds out again what the needs lack that have changed, or whose market has. Returns how many that were.
+    /// Finds out again what the needs lack that have changed, or whose market has. Returns how much work that was.
     fn settle(&mut self, for_diff: bool) -> usize {
         let changed = self.demand.changed();
         let reach = (!changed.is_empty()).then(|| self.market.reach_of(&changed));
@@ -218,7 +218,7 @@ impl Document {
         if !outcomes.is_empty() || !changed.is_empty() {
             self.demand.settle(outcomes);
         }
-        open.len()
+        open.len() + changed.len()
     }
 
     /// What the needs lacked when they were last settled.
