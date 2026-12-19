@@ -430,22 +430,23 @@ impl Market {
             queue.extend(gives.iter().map(|link| Reverse((cost, link.thing, Some(product)))));
         };
         let useful = self.behind(goals);
-        let fits = |product: &u32| useful.as_ref().is_none_or(|useful| useful.contains(product)) && fits(*product);
+        let is_useful = |product: &u32| useful.as_ref().is_none_or(|useful| useful.contains(product));
         let sources: Vec<u32> = match &useful {
             Some(useful) => useful.iter().copied().filter(|product| self.takes(*product).is_empty()).collect(),
             None => (0..self.sources.len()).map(|at| self.sources[at]).collect(),
         };
-        sources.into_iter().filter(fits).for_each(|source| offer(&mut queue, source, 0));
+        sources.into_iter().for_each(|source| offer(&mut queue, source, 0));
         let mut open: HashSet<u32> = goals.iter().copied().collect();
         while !open.is_empty()
             && let Some(Reverse((cost, thing, giver))) = queue.pop()
         {
-            if best.contains_key(&thing) {
+            // (this reads what a product says, so only the cheapest ones are asked)
+            if best.contains_key(&thing) || giver.is_some_and(|product| !fits(product)) {
                 continue;
             }
             best.insert(thing, (cost, giver));
             open.remove(&thing);
-            for taker in self.takers(thing).filter(fits) {
+            for taker in self.takers(thing).filter(is_useful) {
                 let (count, paid) = found.entry(taker).or_default();
                 *count += 1;
                 *paid = paid.saturating_add(cost);
