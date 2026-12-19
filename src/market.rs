@@ -295,9 +295,9 @@ impl Market {
         (good, bad)
     }
 
-    /// How many more people speak for a product than against it, of those who said something of it that counts: what is
-    /// asked is where that statement starts. The last thing that they said then says whether they are for it.
-    pub fn score(&self, product: u32, counts: impl Fn(u64) -> bool) -> i64 {
+    /// How many more people speak for a product than against it. `counts` is asked where each statement starts: who said
+    /// something that is `Some(true)` is heard, whatever they said last, and after `Some(false)` only against it.
+    pub fn score(&self, product: u32, counts: impl Fn(u64) -> Option<bool>) -> i64 {
         let people = |at: u32| (at != NONE).then(|| self.people[at as usize]);
         let first = people(self.products[product as usize].people);
         let all = std::iter::successors(first, |person| people(person.next));
@@ -305,8 +305,8 @@ impl Market {
             let voice = |at: u32| (at != NONE).then(|| self.voices[at as usize]);
             std::iter::successors(voice(person.said), move |said| voice(said.before)).filter(|said| said.worth != 0)
         };
-        let counted = all.filter(|person| voices(person).take(LOOKED_AT).any(|said| counts(said.at.into())));
-        counted.map(|person| i64::from(self.worth(person.said))).sum()
+        let heard = |person: &Person| voices(person).take(LOOKED_AT).filter_map(|said| counts(said.at.into())).max();
+        all.filter_map(|person| Some(i64::from(self.worth(person.said).min(heard(&person)?.into())))).sum()
     }
 
     /// Is it sold, and not one that the buyer speaks against?

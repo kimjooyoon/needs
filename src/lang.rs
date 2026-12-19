@@ -352,7 +352,7 @@ impl Document {
 
     /// The products that meet a need, or else the things that nobody makes.
     pub fn plan(&self, need: &Statement) -> Result<Plan, Vec<String>> {
-        let is_liked = |least, product| self.market.score(product, |_| true) >= least as i64;
+        let is_liked = |least, product| self.market.score(product, |_| Some(true)) >= least as i64;
         self.market.plan(&self.text, need, |product| need.liked.is_none_or(|least| is_liked(least, product)))
     }
 
@@ -363,13 +363,12 @@ impl Document {
         need: &Statement,
         known: &Known,
         takes: impl Fn(&Statement) -> bool,
-        counts: impl Fn(&Statement, &Statement) -> bool,
+        counts: impl Fn(&Statement, &Statement) -> Option<bool>,
     ) -> Result<Plan, Vec<String>> {
         let score = |product, s: &Statement| {
             self.market.score(product, |said| {
-                self.text
-                    .line(said)
-                    .is_ok_and(|said| parse_line(&said).is_ok_and(|said| said.is_some_and(|said| counts(s, &said))))
+                let said = self.text.line(said).ok()?;
+                counts(s, &parse_line(&said).ok()??)
             })
         };
         let is_taken =

@@ -180,7 +180,7 @@ fn a_cheap_product_stops_no_order() {
             &Held::default(),
             &Known::default(),
             |_| true,
-            |_, _| true,
+            |_, _| Some(true),
         )
         .unwrap()
     };
@@ -601,26 +601,29 @@ retract old by joe
         &Held::default(),
         &Known::default(),
         |product| product.by != "ann",
-        |_, _| true,
+        |_, _| Some(true),
     )
     .unwrap_err();
     assert_eq!(error, "nobody who could take an offer now makes y");
     let only_own = format!("{text}product mine by ann gives z cost=3\nneed z by ann wants z");
     let said =
-        offers(&parse(&only_own).unwrap(), "z", &Held::default(), &Known::default(), |_| false, |_, _| true).unwrap();
+        offers(&parse(&only_own).unwrap(), "z", &Held::default(), &Known::default(), |_| false, |_, _| Some(true))
+            .unwrap();
     assert_eq!(said[1], "# mine is ann's own", "nobody has to be able to take it");
     let lacking = |count: u64| {
         let text = format!("need n by ann wants {}", (0..count).map(|i| format!("t{i} ")).collect::<String>());
-        offers(&parse(&text).unwrap(), "n", &Held::default(), &Known::default(), |_| true, |_, _| true).unwrap_err()
+        offers(&parse(&text).unwrap(), "n", &Held::default(), &Known::default(), |_| true, |_, _| Some(true))
+            .unwrap_err()
     };
     assert!(lacking(20).ends_with("t19") && lacking(21).ends_with("t19 and more"));
     let held = Held { gives: vec!["x".into()], takes: vec!["u".into()], cost: 5 };
     assert_eq!(
-        offers(&parse(text).unwrap(), "one", &held, &Known::default(), |_| true, |_, _| true).unwrap_err(),
+        offers(&parse(text).unwrap(), "one", &held, &Known::default(), |_| true, |_, _| Some(true)).unwrap_err(),
         "nobody makes u"
     );
     let held = Held { takes: Vec::new(), cost: 6, ..held };
-    let error = offers(&parse(text).unwrap(), "one", &held, &Known::default(), |_| true, |_, _| true).unwrap_err();
+    let error =
+        offers(&parse(text).unwrap(), "one", &held, &Known::default(), |_| true, |_, _| Some(true)).unwrap_err();
     assert_eq!(error, "this costs 9, and joe has 8 for it");
     std::fs::remove_file(&file).unwrap();
 }
@@ -634,7 +637,7 @@ fn only_who_is_heard_counts() {
     let is_bought = |more: &str, liked: u64, heard: &str| {
         let document = parse(&format!("{said}{more}need n by ann wants x liked={liked}\n")).unwrap();
         assert!(document.gaps(5, 1).missing.is_empty());
-        let counts = |_: &Statement, said: &Statement| said.name.starts_with(heard);
+        let counts = |_: &Statement, said: &Statement| said.name.starts_with(heard).then_some(true);
         let order = offers(&document, "n", &Held::default(), &Known::default(), |_| true, counts).is_ok();
         assert!(!heard.is_empty() || order == document.get("n", |need, _| document.plan(need).is_ok()).unwrap());
         order
@@ -644,4 +647,20 @@ fn only_who_is_heard_counts() {
     }
     let broken = "complaint d by u1 about p\nretract paid4 by u4\n";
     assert!(!is_bought(broken, 0, "") && !is_bought(broken, 0, "paid") && is_bought(broken, 0, "nobody"));
+    let (file, text) = (
+        std::env::temp_dir().join(format!("heard-{}", std::process::id())),
+        format!("{said}need n by ann wants x liked=2\n"),
+    );
+    std::fs::write(&file, text).unwrap();
+    let mut store = lines::Store::<Document>::with_keys(file.to_str().unwrap(), "nowhere".into());
+    assert!(TOOL.ask(&mut store, "order", "n").unwrap().ends_with("offer n.p ann 3 mal"), "here everybody is heard");
+    std::fs::remove_file(&file).unwrap();
+    // Who is heard only against it adds nothing with praise, and takes one away with a complaint.
+    let document = parse(&format!("{said}need n by ann wants x liked=0\n")).unwrap();
+    for (heard, liked) in [("paid", true), ("b", false)] {
+        let counts = |_: &Statement, said: &Statement| said.name.starts_with(heard).then_some(false);
+        let order = offers(&document, "n", &Held::default(), &Known::default(), |_| true, counts);
+        assert_eq!(order.is_ok(), liked, "{heard}");
+        assert!(!is_bought("", 1, "b"));
+    }
 }

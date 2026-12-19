@@ -66,7 +66,7 @@ fn solve(document: &Document, name: &str) -> Result<Value, String> {
 }
 
 fn order(document: &Document, name: &str) -> Result<Value, String> {
-    Ok(offers(document, name, &Held::default(), &Known::default(), |_| true, |_, _| true)?.join("\n").into())
+    Ok(offers(document, name, &Held::default(), &Known::default(), |_| true, |_, _| Some(true))?.join("\n").into())
 }
 
 /// A name, and what to take instead if somebody else has it. Otherwise whoever is faster could keep others from speaking.
@@ -89,14 +89,14 @@ pub struct Held {
 
 /// The products that meet a need, as offers to their makers, but for what is held. `can` says of a product whether its maker can take
 /// the offer now; one who can't is passed over. It is asked once for each, if `known` is the same for the needs of somebody.
-/// `counts` says of a product and of a statement about it whether whoever made that is heard.
+/// `counts` says of a product and of a statement about it whether whoever made that is heard: `Some(false)` is only against it.
 pub fn offers(
     document: &Document,
     name: &str,
     held: &Held,
     known: &Known,
     can: impl Fn(&Statement) -> bool,
-    counts: impl Fn(&Statement, &Statement) -> bool,
+    counts: impl Fn(&Statement, &Statement) -> Option<bool>,
 ) -> Result<Vec<String>, String> {
     let (payer, budget, plan) = get(document, name, "need", |need| {
         let mut need = need.clone();
