@@ -23,9 +23,14 @@ pub const TOOL: Tool<Document> = Tool {
             "the same products, as offers to their makers: statements to `add` to a document of `deals`",
             order,
         ),
-        Question::new("gaps", "", "what no product can make, by how many people wait for it", gaps),
-        Question::new("diff", "statements", "what these statements would change for the needs; nothing is added", diff),
-        Question::new("uses", "product", "the needs whose plan has this product", uses),
+        Question::new("gaps", "", "what no product can make, however liked, by how many people wait for it", gaps),
+        Question::new(
+            "diff",
+            "statements",
+            "what these statements would change for the needs, however liked products have to be; nothing is added",
+            diff,
+        ),
+        Question::new("uses", "product", "the needs whose plan has this product, however liked it has to be", uses),
         Question::new("rating", "product", "who speaks for a product, and who against it", rating),
         Question::new("why", "name", "a statement, what it comes from, and what is said about it", why),
         Question::new("find", "words", "the statements that hold all of these words", find),
@@ -97,17 +102,14 @@ pub fn offers(
         let mut need = need.clone();
         need.has.extend(held.gives.iter().map(String::as_str));
         need.wants.extend(held.takes.iter().map(String::as_str));
-        let liked = need.liked.take();
         let takes = |s: &Statement| {
             // (`deals` takes what follows the last dot of an offer for the product)
             if s.name.contains('.') {
                 return false;
             }
-            (s.cost.is_none_or(|cost| cost == 0) || s.by == need.by || can(s))
-                && liked.is_none_or(|least| document.score(s.name, |said| counts(s, said)) >= least as i64)
+            s.cost.is_none_or(|cost| cost == 0) || s.by == need.by || can(s)
         };
-        let plan = document.plan_with(&need, known, liked, takes).map_err(|lacking| {
-            let need = Statement { liked, ..need.clone() };
+        let plan = document.plan_with(&need, known, takes, &counts).map_err(|lacking| {
             let who = if document.plan(&need).is_ok() { "nobody who could take an offer now" } else { "nobody" };
             let more = if lacking.len() > LACKING { " and more" } else { "" };
             format!("{who} makes {}{more}", lacking[..lacking.len().min(LACKING)].join(", "))

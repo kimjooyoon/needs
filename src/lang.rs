@@ -8,7 +8,8 @@
 //!
 //! A need with `liked=N` takes only products that N more people speak for than against. A person
 //! speaks for a product by evidence about it that is at least `executed`, and against it by a
-//! complaint about it; their last word counts, and that of its maker doesn't.
+//! complaint about it; their last word counts, and that of its maker doesn't. This is asked when a need is solved or
+//! ordered, not to find out what is missing: a new product wouldn't be liked yet.
 //! Nobody's needs are met by a product that they speak against themselves.
 //!
 //! A need with `every=N` comes back N days after it was met. This language knows no days: who buys counts them.
@@ -175,7 +176,8 @@ impl Document {
     /// Plans these needs, side by side. Gives those for which something else comes out than is known.
     fn outcomes(&self, needs: &[usize]) -> Vec<(usize, Outcome, u64)> {
         let plan = |need: usize, s: &Statement| {
-            let plan = self.plan(s);
+            // (how liked a product is counts when it is bought: no new one would be liked any more)
+            let plan = self.market.plan(&self.text, s, |_| true);
             let horizon = plan.as_ref().map_or(u64::MAX, |plan| plan.horizon);
             let outcome = match plan {
                 Err(lacking) => Outcome::Lacks(lacking.iter().filter_map(|thing| self.market.find(thing)).collect()),
@@ -191,8 +193,8 @@ impl Document {
                 if self.retracted[number as usize] != 0 {
                     return None;
                 }
-                let (has, wants, liked) = self.demand.need(*need);
-                match walk.lacking(has, wants, liked) {
+                let (has, wants) = self.demand.need(*need);
+                match walk.lacking(has, wants) {
                     Some(lacking) if self.demand.lacks(*need, &lacking) => None,
                     Some(lacking) => Some((*need, Outcome::Lacks(lacking), u64::MAX)),
                     None => self.show(number, |s, _| plan(*need, s)),
@@ -348,32 +350,33 @@ impl Document {
         self.get(product, |_, at| at).map(|at| self.market.rating(&self.text, at))
     }
 
-    /// How many more people speak for a product than against it, of those who said something of it that counts.
-    pub fn score(&self, product: &str, counts: impl Fn(&Statement) -> bool) -> i64 {
-        let counts =
-            |at| self.text.line(at).is_ok_and(|line| parse_line(&line).is_ok_and(|s| s.is_some_and(|s| counts(&s))));
-        self.get(product, |_, at| at).map_or(0, |at| self.market.score(at, counts))
-    }
-
     /// The products that meet a need, or else the things that nobody makes.
     pub fn plan(&self, need: &Statement) -> Result<Plan, Vec<String>> {
-        self.market.plan(&self.text, need, |_| true)
+        let is_liked = |least, product| self.market.score(product, |_| true) >= least as i64;
+        self.market.plan(&self.text, need, |product| need.liked.is_none_or(|least| is_liked(least, product)))
     }
 
-    /// The same, with only some of the products. What is known of each is kept for the next needs of the same person that
-    /// ask for as much praise.
+    /// The same, with only some of the products, and only some of what is said of them. What is known of each product is
+    /// kept for the next needs of the same person.
     pub fn plan_with(
         &self,
         need: &Statement,
         known: &Known,
-        liked: Option<u64>,
         takes: impl Fn(&Statement) -> bool,
+        counts: impl Fn(&Statement, &Statement) -> bool,
     ) -> Result<Plan, Vec<String>> {
+        let score = |product, s: &Statement| {
+            self.market.score(product, |said| {
+                self.text
+                    .line(said)
+                    .is_ok_and(|said| parse_line(&said).is_ok_and(|said| said.is_some_and(|said| counts(s, &said))))
+            })
+        };
+        let is_taken =
+            |product, s: &Statement| takes(s) && need.liked.is_none_or(|least| score(product, s) >= least as i64);
         let takes = |product| {
-            *known
-                .borrow_mut()
-                .entry((product, liked))
-                .or_insert_with(|| self.product(product, &takes).unwrap_or(false))
+            let look = || self.product(product, |s| is_taken(product, s)).unwrap_or(false);
+            *known.borrow_mut().entry((product, need.liked)).or_insert_with(look)
         };
         self.market.plan(&self.text, need, takes)
     }
@@ -481,7 +484,7 @@ impl lines::Document for Document {
         if statement.kind == "need" {
             let mut numbers = |things: &[&str]| -> Vec<u32> { things.iter().map(|s| self.market.number(s)).collect() };
             let (has, wants) = (numbers(&statement.has), numbers(&statement.wants));
-            self.demand.add(number, statement.by, statement.liked, &has, &wants);
+            self.demand.add(number, statement.by, &has, &wants);
         }
         self.counts[rank(statement.kind)] += 1;
         self.last_about.push(0);

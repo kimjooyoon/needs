@@ -100,8 +100,6 @@ struct Product {
     /// Where its links begin: first what it takes, then what it gives.
     takes: u32,
     gives: u32,
-    /// How many more people speak for it than against it.
-    score: i32,
     /// The last one who said something of it, or [`NONE`].
     people: u32,
 }
@@ -148,7 +146,7 @@ pub struct Walk<'a> {
 
 impl Walk<'_> {
     /// What somebody who has some things lacks of what they want, or `None` if it takes a search to say that.
-    pub fn lacking(&mut self, has: &[u32], wants: &[u32], liked: Option<u64>) -> Option<Vec<u32>> {
+    pub fn lacking(&mut self, has: &[u32], wants: &[u32]) -> Option<Vec<u32>> {
         let market = self.market;
         self.round += 1;
         self.things.clear();
@@ -162,7 +160,7 @@ impl Walk<'_> {
         loop {
             for number in ready.drain(..) {
                 let product = market.products[number as usize];
-                if product.cost == RETRACTED || product.people == NONE && liked.is_some_and(|least| least > 0) {
+                if product.cost == RETRACTED {
                     continue;
                 }
                 if product.people != NONE {
@@ -226,7 +224,7 @@ impl Market {
         }
         let cost = product.cost.unwrap_or(0) as u32;
         let (line, takes, gives) = (at as u32, takes as u32, gives as u32);
-        self.products.push(Product { line, cost, takes, gives, score: 0, people: NONE });
+        self.products.push(Product { line, cost, takes, gives, people: NONE });
         number
     }
 
@@ -252,7 +250,6 @@ impl Market {
             self.judges.push(&key)
         });
         let last = self.people[person as usize].said;
-        let before = self.worth(last);
         if take_back {
             let mut said = last;
             while said != NONE && self.voices[said as usize].at != voice.at {
@@ -265,8 +262,6 @@ impl Market {
             self.people[person as usize].said = self.voices.len() as u32;
             self.voices.push(Said { at: voice.at, worth: if voice.good { 1 } else { -1 }, before: last });
         }
-        let now = self.worth(self.people[person as usize].said);
-        self.products[product as usize].score += now - before;
     }
 
     /// What the last of these that wasn't taken back is worth.
@@ -302,9 +297,9 @@ impl Market {
 
     /// How many more people speak for a product than against it, of those who said something of it that counts: what is
     /// asked is where that statement starts. The last thing that they said then says whether they are for it.
-    pub fn score(&self, product: u64, counts: impl Fn(u64) -> bool) -> i64 {
+    pub fn score(&self, product: u32, counts: impl Fn(u64) -> bool) -> i64 {
         let people = |at: u32| (at != NONE).then(|| self.people[at as usize]);
-        let first = people(self.products[self.product(product) as usize].people);
+        let first = people(self.products[product as usize].people);
         let all = std::iter::successors(first, |person| people(person.next));
         let voices = |person: &Person| {
             let voice = |at: u32| (at != NONE).then(|| self.voices[at as usize]);
@@ -314,11 +309,10 @@ impl Market {
         counted.map(|person| i64::from(self.worth(person.said))).sum()
     }
 
-    /// Is it sold, well enough liked, and not one that the buyer speaks against?
+    /// Is it sold, and not one that the buyer speaks against?
     fn fits(&self, text: &Text, number: u32, need: &Statement) -> bool {
         let product = self.products[number as usize];
         product.cost != RETRACTED
-            && need.liked.is_none_or(|least| i64::from(product.score) >= least as i64)
             && (product.people == NONE || self.person(text, number, need.by).is_none_or(|said| self.worth(said) >= 0))
     }
 

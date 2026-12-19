@@ -427,8 +427,11 @@ fn only_what_a_change_concerns_is_planned_again() {
         document.prepare("uses").unwrap();
         for product in &products {
             let users = needs.iter().filter(|need| {
-                let used = document
-                    .get(need, |s, _| !s.retracted && document.plan(s).is_ok_and(|plan| plan.steps.contains(product)));
+                let used = document.get(need, |s, _| {
+                    // (how liked it is counts only when it is bought)
+                    let s = Statement { liked: None, ..s.clone() };
+                    !s.retracted && document.plan(&s).is_ok_and(|plan| plan.steps.contains(product))
+                });
                 used.unwrap()
             });
             assert_eq!(
@@ -622,26 +625,23 @@ retract old by joe
     std::fs::remove_file(&file).unwrap();
 }
 
-/// Whoever is heard for one thing that they said counts with the last one. With nobody left out, it is the rating.
+/// Whoever is heard for one thing that they said counts with the last one. Whatever is said, the product is there.
 #[test]
 fn only_who_is_heard_counts() {
-    let text = "product p by mal gives x cost=3\nneed n by ann wants x liked=1\nneed m by ann wants x liked=2\n\
-                evidence paid1 by u1 about p level=purchased\nevidence a by u2 about p level=purchased\ncomplaint b by u3 about p\n\
+    let said = "product p by mal gives x cost=3\nevidence paid1 by u1 about p level=purchased\n\
+                evidence a by u2 about p level=purchased\ncomplaint b by u3 about p\n\
                 evidence paid4 by u4 about p level=purchased\ncomplaint c by u4 about p\nretract c by u4\n";
-    let document = parse(text).unwrap();
-    let is_paid = |said: &crate::Statement| said.name.starts_with("paid");
-    assert_eq!(
-        (document.score("p", |_| true), document.score("p", is_paid), document.score("p", |_| false)),
-        (2, 2, 0)
-    );
-    let broken = parse(&format!("{text}complaint d by u1 about p\nretract paid4 by u4\n")).unwrap();
-    assert_eq!((broken.score("p", |_| true), broken.score("p", is_paid)), (-1, -1));
-    let buys = |need: &str, heard: bool| {
-        offers(&document, need, &Held::default(), &Known::default(), |_| true, |_, _| heard).is_ok()
+    let is_bought = |more: &str, liked: u64, heard: &str| {
+        let document = parse(&format!("{said}{more}need n by ann wants x liked={liked}\n")).unwrap();
+        assert!(document.gaps(5, 1).missing.is_empty());
+        let counts = |_: &Statement, said: &Statement| said.name.starts_with(heard);
+        let order = offers(&document, "n", &Held::default(), &Known::default(), |_| true, counts).is_ok();
+        assert!(!heard.is_empty() || order == document.get("n", |need, _| document.plan(need).is_ok()).unwrap());
+        order
     };
-    assert_eq!([buys("n", true), buys("m", true), buys("n", false)], [true, true, false]);
-    let ask = |text: &str| {
-        TOOL.questions.iter().find(|q| q.name == "order").map(|q| (q.answer)(&parse(text).unwrap(), "n").is_ok())
-    };
-    assert_eq!((ask(text), ask(&text.replace("liked=1", "liked=3"))), (Some(true), Some(false)));
+    for (heard, score) in [("", 2), ("paid", 2), ("nobody", 0)] {
+        assert!(is_bought("", score, heard) && !is_bought("", score + 1, heard), "{heard}");
+    }
+    let broken = "complaint d by u1 about p\nretract paid4 by u4\n";
+    assert!(!is_bought(broken, 0, "") && !is_bought(broken, 0, "paid") && is_bought(broken, 0, "nobody"));
 }

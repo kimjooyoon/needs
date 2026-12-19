@@ -10,7 +10,7 @@ mod names;
 mod tests;
 
 pub use ask::{Held, Known, TOOL, names, offers};
-pub use lang::{Document, Missing, Statement};
+pub use lang::{Document, Statement};
 
 pub fn main() -> std::process::ExitCode {
     ask::TOOL.main()

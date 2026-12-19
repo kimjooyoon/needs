@@ -47,8 +47,6 @@ struct Need {
     buys: u32,
     /// A hash of who needs it.
     by: u32,
-    /// How many have to like a product, and one more, or 0 if nobody has to.
-    liked: u32,
     /// What the dearest of the things cost that it wants. A product that costs more changes nothing for it.
     horizon: u32,
 }
@@ -83,7 +81,7 @@ impl Demand {
         vec![&mut self.needs, &mut self.things, &mut self.links, &mut self.changed]
     }
 
-    pub fn add(&mut self, number: u32, by: &str, liked: Option<u64>, has: &[u32], wants: &[u32]) {
+    pub fn add(&mut self, number: u32, by: &str, has: &[u32], wants: &[u32]) {
         let at = self.things.len() as u32;
         self.things.extend(has);
         self.things.extend(wants);
@@ -94,7 +92,6 @@ impl Demand {
             wants: at + has.len() as u32,
             outcome: UNKNOWN,
             buys: SOLVED,
-            liked: liked.map_or(0, |least| least.min(u32::MAX.into()) as u32).saturating_add(liked.is_some().into()),
             horizon: u32::MAX,
         });
     }
@@ -140,25 +137,25 @@ impl Demand {
         self.needs[need].number
     }
 
-    /// What a need has and wants, and how many have to like the products for it.
-    pub fn need(&self, need: usize) -> (&[u32], &[u32], Option<u64>) {
-        let Need { has, wants, liked, .. } = self.needs[need];
+    /// What a need has and wants.
+    pub fn need(&self, need: usize) -> (&[u32], &[u32]) {
+        let Need { has, wants, .. } = self.needs[need];
         let things = |range: Range<u32>| self.things.slice(range.start as usize..range.end as usize);
-        (things(has..wants), things(wants..self.needs_end(need)), liked.checked_sub(1).map(u64::from))
+        (things(has..wants), things(wants..self.needs_end(need)))
     }
 
     fn concerns(&self, need: usize, reach: &Reach) -> bool {
-        let (has, wants, _) = self.need(need);
+        let (has, wants) = self.need(need);
         reach.concerns(has, wants)
     }
 
     /// Can one of the changes have another outcome for this need, if it reaches it? If a change can't, the search finds
     /// the same ways as before, so the next change can be judged by what was known before all of them.
     fn matters(&self, need: usize, cost: &impl Fn(u32) -> u64) -> bool {
-        let Need { by, liked, horizon, outcome, .. } = self.needs[need];
+        let Need { by, horizon, outcome, .. } = self.needs[need];
         let lacks = outcome < TOO_DEAR;
         (0..self.changed.len()).map(|at| self.changed[at]).any(|Change { product, what, who }| match what {
-            JUDGED => liked > 0 || who == by,
+            JUDGED => who == by,
             RETRACTED => lacks || self.buys(need).any(|bought| bought == product),
             _ => lacks || cost(product) <= horizon.into() || horizon == u32::MAX,
         })
