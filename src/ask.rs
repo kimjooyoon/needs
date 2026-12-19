@@ -6,7 +6,6 @@ use std::collections::BTreeMap;
 use serde_json::{Value, json};
 
 use crate::lang::{Document, Statement};
-use crate::market::Market;
 use crate::names::LEVELS;
 
 pub struct Question {
@@ -56,7 +55,7 @@ fn get<'a>(document: &'a Document, name: &str, kind: &str) -> Result<&'a Stateme
 
 fn solve(document: &Document, name: &str) -> Result<Value, String> {
     let need = get(document, name, "need")?;
-    Ok(match Market::new(document).plan(&need.has, &need.wants) {
+    Ok(match document.market.plan(&need.has, &need.wants) {
         Ok(plan) => {
             let fits = need.budget.is_none_or(|budget| plan.cost <= budget);
             json!({"need": name, "solved": fits, "buy": plan.steps, "cost": plan.cost, "budget": need.budget})
@@ -66,10 +65,9 @@ fn solve(document: &Document, name: &str) -> Result<Value, String> {
 }
 
 fn gaps(document: &Document, _: &str) -> Result<Value, String> {
-    let market = Market::new(document);
     let (mut missing, mut too_dear) = (BTreeMap::<String, Vec<&str>>::new(), Vec::new());
-    for need in market.needs() {
-        match market.plan(&need.has, &need.wants) {
+    for need in document.needs() {
+        match document.market.plan(&need.has, &need.wants) {
             Err(lacking) => lacking.into_iter().for_each(|thing| missing.entry(thing).or_default().push(&need.name)),
             Ok(plan) if need.budget.is_some_and(|budget| plan.cost > budget) => {
                 too_dear.push(json!({"need": need.name, "cost": plan.cost, "budget": need.budget}));
@@ -85,7 +83,10 @@ fn gaps(document: &Document, _: &str) -> Result<Value, String> {
 
 fn uses(document: &Document, name: &str) -> Result<Value, String> {
     let product = get(document, name, "product")?;
-    let needs: Vec<_> = Market::new(document).uses(product).iter().map(|need| need.name.clone()).collect();
+    let has_it = |need: &&Statement| {
+        document.market.plan(&need.has, &need.wants).is_ok_and(|plan| plan.steps.contains(&product.name))
+    };
+    let needs: Vec<_> = document.needs().filter(has_it).map(|need| &need.name).collect();
     Ok(json!({"product": name, "helps": needs}))
 }
 

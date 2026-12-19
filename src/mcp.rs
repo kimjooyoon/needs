@@ -5,12 +5,14 @@ use std::io::{BufRead, Write};
 use serde_json::{Value, json};
 
 use crate::ask::QUESTIONS;
-use crate::{add, answer, read};
+use crate::store::Store;
+use crate::{add, answer};
 
 pub fn serve(file: &str) -> Result<(), String> {
+    let mut store = Store::new(file);
     let mut out = std::io::stdout();
     for line in std::io::stdin().lock().lines() {
-        let reply = reply(file, &line.map_err(|e| e.to_string())?);
+        let reply = reply(&mut store, &line.map_err(|e| e.to_string())?);
         if let Some(reply) = reply {
             writeln!(out, "{reply}").and_then(|()| out.flush()).map_err(|e| e.to_string())?;
         }
@@ -19,7 +21,7 @@ pub fn serve(file: &str) -> Result<(), String> {
 }
 
 /// The reply to one message. A notification, which has no id, gets none.
-pub fn reply(file: &str, message: &str) -> Option<Value> {
+pub fn reply(store: &mut Store, message: &str) -> Option<Value> {
     let error = |id: &Value, code: i32, text: &str| json!({"jsonrpc": "2.0", "id": id, "error": {"code": code, "message": text}});
     let Ok(message) = serde_json::from_str::<Value>(message) else {
         return Some(error(&Value::Null, -32700, "not JSON"));
@@ -37,7 +39,7 @@ pub fn reply(file: &str, message: &str) -> Option<Value> {
             let (name, arguments) = (message["params"]["name"].as_str().unwrap_or(""), &message["params"]["arguments"]);
             let argument = arguments.as_object().and_then(|all| all.values().next()?.as_str()).unwrap_or("");
             let result =
-                if name == "add" { add(file, argument) } else { read(file).and_then(|d| answer(&d, name, argument)) };
+                if name == "add" { add(store, argument) } else { store.read().and_then(|d| answer(d, name, argument)) };
             let failed = result.is_err();
             json!({"content": [{"type": "text", "text": result.unwrap_or_else(|e| e)}], "isError": failed})
         }

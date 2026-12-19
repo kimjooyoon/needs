@@ -9,22 +9,23 @@ use std::cell::RefCell;
 use std::cmp::Reverse;
 use std::collections::{BinaryHeap, HashMap, HashSet};
 
-use crate::lang::{Document, Statement};
+use crate::lang::Statement;
 
-/// The products of a document that aren't retracted, ready to search.
-pub struct Market<'a> {
-    document: &'a Document,
-    products: Vec<Product<'a>>,
-    things: HashMap<&'a str, usize>,
-    /// For each thing, the products that take it.
+/// The products of a document, ready to search. It grows with the document.
+#[derive(Debug, Default)]
+pub struct Market {
+    products: Vec<Product>,
+    things: HashMap<String, usize>,
+    /// For each thing, the products that take it. A retracted product is in no list.
     takers: Vec<Vec<usize>>,
     /// The products that take nothing.
     sources: Vec<usize>,
     search: RefCell<Search>,
 }
 
-struct Product<'a> {
-    name: &'a str,
+#[derive(Debug)]
+struct Product {
+    name: String,
     cost: u64,
     /// Without repetitions.
     takes: Vec<usize>,
@@ -32,7 +33,7 @@ struct Product<'a> {
 }
 
 /// What one search has found. The next one clears only what this one touched.
-#[derive(Default)]
+#[derive(Debug, Default)]
 struct Search {
     /// The cheapest way to each thing: its cost, and the product that gives it, if any has to.
     best: Vec<Option<(u64, Option<usize>)>>,
@@ -49,37 +50,42 @@ pub struct Plan {
     pub cost: u64,
 }
 
-impl<'a> Market<'a> {
-    pub fn new(document: &'a Document) -> Self {
-        let mut things = HashMap::new();
-        let mut number = |names: &'a [String]| {
-            let mut numbers = Vec::with_capacity(names.len());
-            for name in names {
-                let next = things.len();
-                let thing = *things.entry(name.as_str()).or_insert(next);
-                if !numbers.contains(&thing) {
-                    numbers.push(thing);
-                }
-            }
-            numbers
-        };
-        let live = document.statements.iter().filter(|s| s.kind == "product" && !s.retracted);
-        let products: Vec<Product> = live
-            .map(|s| Product {
-                name: &s.name,
-                cost: s.cost.unwrap_or(0),
-                takes: number(&s.takes),
-                gives: number(&s.gives),
-            })
-            .collect();
-        let mut takers = vec![Vec::new(); things.len()];
-        for (at, product) in products.iter().enumerate() {
-            product.takes.iter().for_each(|thing| takers[*thing].push(at));
+impl Market {
+    /// Takes in a product.
+    pub fn add(&mut self, product: &Statement) {
+        let (at, takes, gives) = (self.products.len(), self.number(&product.takes), self.number(&product.gives));
+        takes.iter().for_each(|thing| self.takers[*thing].push(at));
+        if takes.is_empty() {
+            self.sources.push(at);
         }
-        let sources = (0..products.len()).filter(|at| products[*at].takes.is_empty()).collect();
-        let search =
-            Search { best: vec![None; things.len()], found: vec![(0, 0); products.len()], ..Search::default() };
-        Market { document, products, things, takers, sources, search: RefCell::new(search) }
+        self.search.get_mut().found.push((0, 0));
+        self.products.push(Product { name: product.name.clone(), cost: product.cost.unwrap_or(0), takes, gives });
+    }
+
+    /// Sells a product no more.
+    pub fn retract(&mut self, name: &str) {
+        if let Some(at) = self.products.iter().position(|product| product.name == name) {
+            self.products[at].takes.iter().for_each(|thing| self.takers[*thing].retain(|taker| *taker != at));
+            self.sources.retain(|source| *source != at);
+            // (a search clears the counts of the takers that it finds, and this is none now)
+            self.search.get_mut().found[at] = (0, 0);
+        }
+    }
+
+    /// The numbers of these things, without repetitions.
+    fn number(&mut self, names: &[String]) -> Vec<usize> {
+        let mut numbers = Vec::with_capacity(names.len());
+        for name in names {
+            let thing = *self.things.entry(name.clone()).or_insert(self.takers.len());
+            if thing == self.takers.len() {
+                self.takers.push(Vec::new());
+                self.search.get_mut().best.push(None);
+            }
+            if !numbers.contains(&thing) {
+                numbers.push(thing);
+            }
+        }
+        numbers
     }
 
     /// The products that get someone who has `has` to all of `wants`, or else the
@@ -149,17 +155,6 @@ impl<'a> Market<'a> {
             }
         }
         let cost = order.iter().map(|at: &usize| self.products[*at].cost).sum();
-        Plan { steps: order.iter().map(|at| self.products[*at].name.to_string()).collect(), cost }
-    }
-
-    /// The needs that aren't retracted.
-    pub fn needs(&self) -> impl Iterator<Item = &'a Statement> {
-        self.document.statements.iter().filter(|s| s.kind == "need" && !s.retracted)
-    }
-
-    /// The needs whose plan has this product.
-    pub fn uses(&self, product: &Statement) -> Vec<&'a Statement> {
-        let has_it = |plan: Plan| plan.steps.contains(&product.name);
-        self.needs().filter(|need| self.plan(&need.has, &need.wants).is_ok_and(has_it)).collect()
+        Plan { steps: order.iter().map(|at| self.products[*at].name.clone()).collect(), cost }
     }
 }

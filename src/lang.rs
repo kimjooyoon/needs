@@ -11,6 +11,7 @@
 
 use std::collections::HashMap;
 
+use crate::market::Market;
 use crate::names::{KINDS, LEVELS};
 
 #[derive(Debug, Default, Clone, PartialEq)]
@@ -35,45 +36,49 @@ pub struct Statement {
 #[derive(Debug, Default)]
 pub struct Document {
     pub statements: Vec<Statement>,
+    pub market: Market,
     names: HashMap<String, usize>,
 }
 
 impl Document {
-    /// Reads a whole document, and says what is wrong with every bad line.
-    pub fn parse(text: &str) -> Result<Document, String> {
-        let mut document = Document::default();
-        let mut errors = Vec::new();
-        for (i, line) in text.lines().enumerate() {
-            if let Err(error) = document.add(i + 1, line) {
-                errors.push(format!("line {}: {error}", i + 1));
-            }
-        }
-        if errors.is_empty() { Ok(document) } else { Err(errors.join("\n")) }
-    }
-
     pub fn get(&self, name: &str) -> Option<&Statement> {
         self.names.get(name).map(|at| &self.statements[*at])
     }
 
-    /// Takes in one more line.
-    pub fn add(&mut self, number: usize, line: &str) -> Result<(), String> {
-        let Some(statement) = parse_line(number, line)? else { return Ok(()) };
+    /// The needs that aren't retracted.
+    pub fn needs(&self) -> impl Iterator<Item = &Statement> {
+        self.statements.iter().filter(|s| s.kind == "need" && !s.retracted)
+    }
+
+    /// What a line says, if it can be the next one.
+    pub fn check(&self, line: &str) -> Result<Option<Statement>, String> {
+        let Some(statement) = parse_line(line)? else { return Ok(None) };
         for name in statement.from.iter().chain(&statement.about) {
             if !self.names.contains_key(name) {
                 return Err(format!("{name} isn't defined above"));
             }
         }
-        if statement.kind == "retract" {
-            let at = *self.names.get(&statement.name).ok_or(format!("{} isn't defined above", statement.name))?;
-            let target = &mut self.statements[at];
-            if target.by != statement.by {
-                return Err(format!("only {} can retract {}", target.by, target.name));
+        match self.get(&statement.name) {
+            None if statement.kind == "retract" => Err(format!("{} isn't defined above", statement.name)),
+            Some(target) if statement.kind == "retract" && target.by != statement.by => {
+                Err(format!("only {} can retract {}", target.by, target.name))
             }
-            target.retracted = true;
+            Some(_) if statement.kind != "retract" => Err(format!("{} is defined already", statement.name)),
+            _ => Ok(Some(statement)),
+        }
+    }
+
+    /// Takes in one more line.
+    pub fn add(&mut self, number: usize, line: &str) -> Result<(), String> {
+        let Some(mut statement) = self.check(line)? else { return Ok(()) };
+        if statement.kind == "retract" {
+            self.statements[self.names[&statement.name]].retracted = true;
+            self.market.retract(&statement.name);
             return Ok(());
         }
-        if self.names.contains_key(&statement.name) {
-            return Err(format!("{} is defined already", statement.name));
+        statement.line = number;
+        if statement.kind == "product" {
+            self.market.add(&statement);
         }
         self.names.insert(statement.name.clone(), self.statements.len());
         self.statements.push(statement);
@@ -81,7 +86,7 @@ impl Document {
     }
 }
 
-fn parse_line(line: usize, text: &str) -> Result<Option<Statement>, String> {
+fn parse_line(text: &str) -> Result<Option<Statement>, String> {
     let (words, text) = match text.split_once('"') {
         Some((words, rest)) => {
             let quoted = rest.trim_end().strip_suffix('"').ok_or("a text ends with `\"`, at the end of the line")?;
@@ -98,7 +103,7 @@ fn parse_line(line: usize, text: &str) -> Result<Option<Statement>, String> {
         return Err(format!("no kind {kind}: use {} or retract", KINDS.join(", ")));
     }
     let name = name(words.next().ok_or("a name is missing")?)?;
-    let mut statement = Statement { line, kind: kind.into(), name, text: text.into(), ..Statement::default() };
+    let mut statement = Statement { kind: kind.into(), name, text: text.into(), ..Statement::default() };
     let mut section = "";
     for word in words {
         if ["by", "from", "about", "has", "wants", "takes", "gives"].contains(&word) {
