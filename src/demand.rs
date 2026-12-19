@@ -166,6 +166,11 @@ impl Demand {
         self.follow(self.needs[need].buys)
     }
 
+    /// What came out the last time, if anything did.
+    pub fn known(&self, need: usize) -> Option<Outcome> {
+        (self.needs[need].outcome != UNKNOWN).then(|| self.outcome(need))
+    }
+
     /// What came out the last time.
     fn outcome(&self, need: usize) -> Outcome {
         match self.needs[need].outcome {

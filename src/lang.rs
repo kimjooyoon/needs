@@ -58,6 +58,18 @@ pub struct Document {
     about: Array<[u32; 2]>,
     market: Market,
     demand: Demand,
+    /// What was known of the needs before they were last settled for a `diff`.
+    before: Vec<(usize, Option<Outcome>)>,
+}
+
+/// What statements change for a need. The costs are before and after them, if it could be met.
+pub struct Changed {
+    pub need: String,
+    pub budget: Option<u64>,
+    pub met: [Option<u64>; 2],
+    /// What it costs now, if that is too much, and how many things it lacks.
+    pub too_dear: Option<u64>,
+    pub lacks: [usize; 2],
 }
 
 /// What can't be had, by how many needs wait for it.
@@ -179,10 +191,13 @@ impl Document {
     }
 
     /// Finds out again what the needs lack that have changed, or whose market has. Returns how many that were.
-    fn settle(&mut self) -> usize {
+    fn settle(&mut self, for_diff: bool) -> usize {
         let changed = self.demand.changed();
         let reach = (!changed.is_empty()).then(|| self.market.reach_of(&changed));
         let open = self.demand.open(reach.as_ref());
+        if for_diff {
+            self.before = open.iter().map(|need| (*need, self.demand.known(*need))).collect();
+        }
         let outcomes = self.plans(&open, |need, s, plan| {
             let outcome = match plan {
                 Err(lacking) => Outcome::Lacks(lacking.iter().filter_map(|thing| self.market.find(thing)).collect()),
@@ -231,6 +246,39 @@ impl Document {
         let too_dear = self
             .plans(&dear[..dear.len().min(shown)], |_, s, plan| Some((s.name.to_string(), plan.ok()?.cost, s.budget?)));
         Gaps { missing_count, missing, too_dear_count: dear.len(), too_dear }
+    }
+
+    /// What the statements of a `diff` change for the needs.
+    pub fn changed(&self) -> Vec<Changed> {
+        let cost = |products: &[u32]| products.iter().map(|product| self.cost(*product)).sum::<u64>();
+        let met = |outcome: &Option<Outcome>| match outcome {
+            Some(Outcome::Solved(products)) => Some(cost(products)),
+            _ => None,
+        };
+        let lacks = |outcome: &Option<Outcome>| match outcome {
+            Some(Outcome::Lacks(things)) => things.len(),
+            _ => 0,
+        };
+        let change = |(need, before): &(usize, Option<Outcome>)| {
+            let after = self.demand.known(*need);
+            let too_dear = match &after {
+                Some(Outcome::TooDear(products)) => Some(cost(products)),
+                _ => None,
+            };
+            let name = |s: &Statement, _| (!s.retracted).then(|| (s.name.to_string(), s.budget));
+            let (need, budget) = self.show(self.demand.number(*need), name)??;
+            let (met, lacks) = ([met(before), met(&after)], [lacks(before), lacks(&after)]);
+            let is_new = before.is_none();
+            let is_changed = met[0] != met[1] || lacks[0] != lacks[1] || is_new;
+            is_changed.then_some(Changed { need, budget, met, too_dear, lacks })
+        };
+        self.before.iter().filter_map(change).collect()
+    }
+
+    /// The cost of a product, even if it is retracted.
+    fn cost(&self, product: u32) -> u64 {
+        let name = self.text.word(self.market.name_at(product)).unwrap_or_default();
+        self.get(&name, |s, _| s.cost).flatten().unwrap_or(0)
     }
 
     /// The needs of somebody, the last one first: all that could be met when they were last settled, or so many
@@ -316,6 +364,7 @@ impl lines::Document for Document {
             about: Array::default(),
             market: Market::default(),
             demand: Demand::default(),
+            before: Vec::new(),
         }
     }
 
@@ -337,7 +386,11 @@ impl lines::Document for Document {
     }
 
     fn prepare(&mut self, question: &str) -> Result<usize, String> {
-        Ok(if matches!(question, "gaps" | "uses") { self.settle() } else { 0 })
+        Ok(if matches!(question, "gaps" | "uses" | "diff") { self.settle(question == "diff") } else { 0 })
+    }
+
+    fn supposes(question: &str) -> bool {
+        question == "diff"
     }
 
     fn signer<'a>(&self, line: &'a str) -> Signer<'a> {

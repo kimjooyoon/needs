@@ -1,9 +1,11 @@
 //! The questions that people and agents can ask. The command line and the MCP
-//! server both come from this one table, and both answer in JSON.
+//! server both come from this one table, and `lines` writes the answers down.
 
 use lines::{Question, Tool, Value, json};
 
-use crate::lang::{Document, Statement};
+use std::cmp::Ordering;
+
+use crate::lang::{Changed, Document, Statement};
 use crate::names::LEVELS;
 
 pub const TOOL: Tool<Document> = Tool {
@@ -27,6 +29,12 @@ pub const TOOL: Tool<Document> = Tool {
             argument: None,
             help: "what no product can make, by how many needs wait for it",
             answer: gaps,
+        },
+        Question {
+            name: "diff",
+            argument: Some("statements"),
+            help: "what these statements would change for the needs; nothing is added",
+            answer: diff,
         },
         Question {
             name: "uses",
@@ -135,6 +143,34 @@ fn gaps(document: &Document, _: &str) -> Result<Value, String> {
         "missing_count": gaps.missing_count, "missing": missing.collect::<Vec<_>>(),
         "too_dear_count": gaps.too_dear_count, "too_dear": dear.collect::<Vec<_>>(),
     }))
+}
+
+/// Every difference between two markets that matters to somebody is one of these: a need that can be met or can't any
+/// more, that costs less or more, that is too dear, or that lacks less or more.
+fn diff(document: &Document, _: &str) -> Result<Value, String> {
+    let changed = document.changed();
+    let of = |look: &dyn Fn(&Changed) -> Option<Value>| {
+        let all: Vec<Value> = changed.iter().filter_map(look).collect();
+        json!({"count": all.len(), "first": all[..all.len().min(SHOWN)]})
+    };
+    let moves = |c: &Changed, wanted: Ordering| match c.met {
+        [Some(was), Some(now)] if now.cmp(&was) == wanted => Some(json!({"need": c.need, "was": was, "now": now})),
+        _ => None,
+    };
+    let unmet = |c: &Changed| c.met == [None, None];
+    let saved: i64 = changed.iter().filter_map(|c| Some(c.met[0]? as i64 - c.met[1]? as i64)).sum();
+    let answer = json!({
+        "meets": of(&|c| c.met[0].is_none().then_some(json!({"need": c.need, "cost": c.met[1]?, "budget": c.budget}))),
+        "loses": of(&|c| c.met[1].is_none().then_some(json!({"need": c.need, "cost": c.met[0]?}))),
+        "cheaper": of(&|c| moves(c, Ordering::Less)),
+        "dearer": of(&|c| moves(c, Ordering::Greater)),
+        "too_dear": of(&|c| Some(json!({"need": c.need, "cost": c.too_dear?, "budget": c.budget}))),
+        "closer": of(&|c| (unmet(c) && 0 < c.lacks[1] && c.lacks[1] < c.lacks[0]).then_some(json!({"need": c.need, "lacks": c.lacks[1]}))),
+        "saves": saved,
+    });
+    let some = answer.as_object().into_iter().flatten().filter(|(_, part)| part["count"] != 0 && **part != 0);
+    let some: Vec<(String, Value)> = some.map(|(name, part)| (name.clone(), part.clone())).collect();
+    Ok(if some.is_empty() { "nothing changes for the needs".into() } else { Value::Object(some.into_iter().collect()) })
 }
 
 fn uses(document: &Document, name: &str) -> Result<Value, String> {

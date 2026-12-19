@@ -294,6 +294,11 @@ impl Market {
         self.linked(self.ends[thing as usize].taken)
     }
 
+    /// Where the name of a product stands in the text.
+    pub fn name_at(&self, product: u32) -> u64 {
+        self.products[product as usize].name.into()
+    }
+
     /// Whom a change of these products can concern: those who have something that can lead to them, and want
     /// something that they can lead to.
     pub fn reach_of(&self, products: &[u32]) -> Reach {

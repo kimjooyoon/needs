@@ -368,3 +368,69 @@ fn only_what_a_change_concerns_is_planned_again() {
         }
     }
 }
+
+/// What a diff says against two documents that are read afresh, one without the statements and one with them.
+#[test]
+fn a_diff_is_the_difference_of_two_documents() {
+    let path = std::env::temp_dir().join(format!("needs-diff-{}", std::process::id()));
+    let mut dice = Dice(23);
+    let (mut met, mut lost, mut moved) = (0, 0, 0);
+    for _ in 0..400 {
+        let mut things =
+            |most| (0..dice.roll(most)).map(|_| format!("t{}", dice.roll(7))).collect::<Vec<_>>().join(" ");
+        let takes: Vec<String> = (0..14).map(|_| things(3)).collect();
+        let gives: Vec<String> = (0..14).map(|_| things(3)).collect();
+        let product = |i: usize, dice: &mut Dice| {
+            format!("product p{i} by m takes {} gives {} t{} cost={}\n", takes[i], gives[i], dice.roll(7), dice.roll(9))
+        };
+        let mut text: String = (0..8).map(|i| product(i, &mut dice)).collect();
+        for i in 8..14 {
+            let budget = ["", "cost<=7"][dice.roll(2) as usize];
+            text += &format!("need n{i} by w has {} wants {} t{} {budget}\n", takes[i], gives[i], dice.roll(7));
+        }
+        let more = match dice.roll(3) {
+            0 => format!("retract p{} by m\n", dice.roll(8)),
+            1 => format!("{}need new by w wants t1\n", product(8, &mut dice)),
+            _ => product(8, &mut dice) + &product(9, &mut dice),
+        };
+        // (the last line may have no end)
+        let written = if dice.roll(2) == 0 { text.trim_end() } else { &text };
+        std::fs::write(&path, written).unwrap();
+        let mut store = lines::Store::with_keys(path.to_str().unwrap(), "none".into());
+        let document: Document = store.suppose("diff", &more).unwrap();
+        let mut said: Vec<_> = document.changed().into_iter().map(|c| (c.need, c.met, c.too_dear)).collect();
+        said.sort();
+
+        let plan = |text: &str, need: &str| {
+            let document = parse(text).unwrap();
+            let plan =
+                |s: &Statement, _| document.plan(s).map(|plan| (plan.cost, s.budget.is_none_or(|b| plan.cost <= b)));
+            document.get(need, plan)
+        };
+        let mut wanted = Vec::new();
+        for need in (8..14).map(|i| format!("n{i}")).chain(["new".to_string()]) {
+            let (before, after) = (plan(&text, &need), plan(&format!("{text}{more}"), &need));
+            let cost = |plan: &Option<Result<(u64, bool), Vec<String>>>, fits: bool| match plan {
+                Some(Ok((cost, is_met))) if *is_met == fits => Some(*cost),
+                _ => None,
+            };
+            let lacks = |plan: &Option<Result<_, Vec<String>>>| match plan {
+                Some(Err(lacking)) => lacking.iter().collect::<std::collections::BTreeSet<_>>().len(),
+                _ => 0,
+            };
+            let both = [cost(&before, true), cost(&after, true)];
+            if both[0] != both[1] || lacks(&before) != lacks(&after) || before.is_none() && after.is_some() {
+                met += usize::from(both[0].is_none() && both[1].is_some());
+                lost += usize::from(both[0].is_some() && both[1].is_none());
+                moved += usize::from(both[0].is_some() && both[1].is_some());
+                wanted.push((need, both, cost(&after, false)));
+            }
+        }
+        wanted.sort();
+        assert_eq!(said, wanted, "{text}{more}");
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), written);
+        assert!(store.read().unwrap().get("new", |_, _| ()).is_none(), "nothing is kept");
+    }
+    std::fs::remove_file(path).unwrap();
+    assert!(met > 50 && lost > 10 && moved > 10, "{met} {lost} {moved}");
+}

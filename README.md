@@ -11,9 +11,9 @@ product mail-export by acme takes email gives pdf cost=2
 product writer by chan takes pdf gives report cost=5
 ```
 
-`needs` lists the questions, `needs FILE solve weekly-report` answers one, `needs FILE batch -` many, and `needs FILE mcp` serves them. `order` gives statements for [deals](https://github.com/kimjooyoon/deals), and `records` there gives evidence for `liked=N`: the people for a product less those against it.
+`needs` lists the questions, `needs FILE solve weekly-report` answers one, `needs FILE batch -` many, and `needs FILE mcp` serves them. `diff STATEMENTS` says what a product, a price or a retraction would change for all needs, and adds nothing. `order` gives statements for [deals](https://github.com/kimjooyoon/deals), and `records` there gives evidence for `liked=N`: the people for a product less those against it.
 
 - Proved: history is kept ([`history_is_kept`](spec/antt/src/Graph.antt)); a complaint is no evidence ([`complaint_is_not_evidence`](spec/antt/src/Language.antt)).
-- Tested against a simple search on random markets, not proved: the answers.
+- Tested against a simple search on random markets, not proved: the answers, and each `diff` against two documents, with the statements and without.
 - A plan may not be the cheapest if several of its steps use the same product.
 - Authors are checked only in signed documents ([lines](https://github.com/kimjooyoon/lines)). One person with several keys can make up a reputation.
