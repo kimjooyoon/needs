@@ -205,8 +205,11 @@ fn why(document: &Document, name: &str) -> Result<Value, String> {
         shown.push((origin, found.ok_or(format!("nothing is called {name}; try `find`"))?));
     }
     let mut shown = shown.into_iter().map(|(_, value)| value);
-    let about = document.about(name, show);
-    Ok(json!({"statement": shown.next(), "comes_from": shown.collect::<Vec<_>>(), "said_about_it": about}))
+    let (count, about) = document.about(name, SHOWN, show);
+    let earlier = Some(count - about.len()).filter(|earlier| *earlier > 0);
+    Ok(
+        json!({"statement": shown.next(), "comes_from": shown.collect::<Vec<_>>(), "said_about_it": about, "said_earlier": earlier}),
+    )
 }
 
 fn find(document: &Document, words: &str) -> Result<Value, String> {

@@ -358,7 +358,8 @@ fn what_is_kept_is_what_is_written() {
     let text = text.replace("about \n", "\n");
     let document = parse(&text).unwrap();
     for (i, about) in about.iter().enumerate() {
-        assert_eq!(document.about(&format!("n{i}"), |s| s.name.to_string()), *about);
+        let last = about[about.len().saturating_sub(2)..].to_vec();
+        assert_eq!(document.about(&format!("n{i}"), 2, |s| s.name.to_string()), (about.len(), last));
     }
     let found = document.search(&["n39".into()], |found: &mut Vec<String>, s| found.push(s.name.to_string())).unwrap();
     assert!(found.concat().contains(&"n39".to_string()) && found.concat().len() >= 11);

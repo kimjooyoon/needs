@@ -113,17 +113,14 @@ impl Document {
         Some(look(&statement, at))
     }
 
-    /// Shows the statements about this one to `look`, in order.
-    pub fn about<T>(&self, name: &str, mut look: impl FnMut(&Statement) -> T) -> Vec<T> {
-        let mut next = self.number(name).map_or(0, |number| self.last_about[number as usize]);
-        let mut shown = Vec::new();
-        while next > 0 {
-            let [number, before] = self.about[next as usize - 1];
-            shown.extend(self.show(number, |statement, _| look(statement)));
-            next = before;
-        }
+    /// Shows the last statements about this one to `look`, in order. Returns how many there are too.
+    pub fn about<T>(&self, name: &str, most: usize, mut look: impl FnMut(&Statement) -> T) -> (usize, Vec<T>) {
+        let last = self.number(name).map_or(0, |number| self.last_about[number as usize]);
+        let link = |at: u32| (at > 0).then(|| self.about[at as usize - 1]);
+        let all = || std::iter::successors(link(last), |[_, before]| link(*before)).map(|[number, _]| number);
+        let mut shown: Vec<T> = all().take(most).filter_map(|number| self.show(number, |s, _| look(s))).collect();
         shown.reverse();
-        shown
+        (all().count(), shown)
     }
 
     /// Works on all statements, side by side. `look` gets the number and the line of each, and puts together
