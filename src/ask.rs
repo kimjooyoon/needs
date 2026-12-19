@@ -189,6 +189,7 @@ fn show(statement: &Statement) -> Value {
     json!({
         "name": statement.name, "kind": statement.kind, "by": statement.by, "level": LEVELS[statement.level],
         "text": statement.text, "retracted": statement.retracted,
+        "has": statement.has, "wants": statement.wants, "takes": statement.takes, "gives": statement.gives, "cost": statement.cost,
     })
 }
 

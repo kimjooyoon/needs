@@ -547,9 +547,13 @@ retract old by joe
         (
             "why",
             "h",
-            "comes_from [by kind level name text: joe need claimed one -; joe goal claimed g \"Read PDF files\"], statement (by joe, kind goal, level claimed, name h)",
+            "comes_from [by kind level name text wants: joe need claimed one - [y]; joe goal claimed g \"Read PDF files\" -], statement (by joe, kind goal, level claimed, name h)",
         ),
-        ("why", "two", &format!("said_about_it [({g})], statement (by joe, kind need, level claimed, name two)")),
+        (
+            "why",
+            "two",
+            &format!("said_about_it [({g})], statement (by joe, kind need, level claimed, name two, wants [y])"),
+        ),
         ("find", "joe pdf", &format!("count 1, found [({g})]")),
         ("find", "nosuch", "count 0"),
         (
