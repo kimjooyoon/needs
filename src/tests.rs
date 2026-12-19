@@ -228,11 +228,9 @@ fn a_snapshot_forgets_nothing() {
             cached().add(more).unwrap();
         }
         let (mut kept, mut fresh) = (cached(), open());
-        for question in ["gaps", "count"] {
-            assert_eq!(TOOL.ask(&mut kept, question, ""), TOOL.ask(&mut fresh, question, ""));
-        }
+        assert_eq!(TOOL.ask(&mut kept, "gaps", ""), TOOL.ask(&mut fresh, "gaps", ""));
         for at in (0..10_200).step_by(97) {
-            for question in ["solve", "uses", "rating", "why"] {
+            for question in ["order", "uses", "why"] {
                 let [kept, fresh] = [&mut kept, &mut fresh].map(|store| TOOL.ask(store, question, &format!("n{at}")));
                 assert_eq!(kept, fresh, "{question} n{at}");
             }
@@ -280,7 +278,7 @@ fn nobody_speaks_for_another() {
     eve.add("product p by eve gives pdf cost=1").unwrap();
     // The answers don't show signatures.
     assert!(TOOL.ask(&mut store, "why", "report").unwrap().contains(r#"text "Every week""#));
-    assert!(TOOL.ask(&mut store, "solve", "report").unwrap().contains("buy [p]"));
+    assert!(TOOL.ask(&mut store, "order", "report").unwrap().contains("offer report.p "));
     std::fs::remove_file(&file).unwrap();
     _ = [ours, theirs].map(|folder| std::fs::remove_dir_all(folder).unwrap());
 }
@@ -332,7 +330,7 @@ fn only_what_is_liked_is_bought() {
     assert!(differ > 500, "{differ}");
 }
 
-/// What is kept for `why` and `count` against a look at every statement.
+/// What is kept for `why` against a look at every statement.
 #[test]
 fn what_is_kept_is_what_is_written() {
     let mut dice = Dice(7);
@@ -358,8 +356,6 @@ fn what_is_kept_is_what_is_written() {
     for (i, about) in about.iter().enumerate() {
         assert_eq!(document.about(&format!("n{i}"), |s| s.name.to_string()), *about);
     }
-    let counted: u64 = document.counts().map(|(_, count)| count).sum();
-    assert_eq!(counted, 400 - retracted.len() as u64);
     let found = document.search(&["n39".into()], |found: &mut Vec<String>, s| found.push(s.name.to_string())).unwrap();
     assert!(found.concat().contains(&"n39".to_string()) && found.concat().len() >= 11);
 }
@@ -552,12 +548,9 @@ retract old by joe
     let mut store = Store::<Document>::with_keys(file.to_str().unwrap(), "none".into());
     let g = r#"by joe, kind goal, level claimed, name g, text "Read PDF files""#;
     for (question, argument, wanted) in [
-        ("solve", "one", "budget 8, buy [a b], cost 8, need one, solved"),
-        ("solve", "two", "budget 7, buy [a b], cost 8, need two"),
-        ("solve", "three", "need three, nobody_makes [v u]"),
-        ("solve", "a", "error: a is a product, not a need"),
-        ("solve", "old", "error: old is retracted"),
-        ("solve", "nobody", "error: nothing is called nobody; try `find`"),
+        ("order", "a", "error: a is a product, not a need"),
+        ("order", "old", "error: old is retracted"),
+        ("order", "nobody", "error: nothing is called nobody; try `find`"),
         (
             "gaps",
             "",
@@ -565,9 +558,6 @@ retract old by joe
         ),
         ("uses", "a", "helps [one two four], helps_count 3, product a"),
         ("uses", "one", "error: one is a need, not a product"),
-        ("rating", "a", "against [lee], for [joe kim], product a, score 1"),
-        ("rating", "b", "product b, score 0"),
-        ("rating", "one", "error: one is a need, not a product"),
         (
             "why",
             "h",
@@ -576,7 +566,6 @@ retract old by joe
         ("why", "two", &format!("said_about_it [({g})], statement (by joe, kind need, level claimed, name two)")),
         ("find", "joe pdf", &format!("count 1, found [({g})]")),
         ("find", "nosuch", "count 0"),
-        ("count", "", "complaint 1, evidence 2, goal 2, need 4, product 3"),
         (
             "diff",
             "product d by dan gives x cost=1\nproduct w by dan gives u cost=9",

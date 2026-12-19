@@ -16,11 +16,10 @@ pub const TOOL: Tool<Document> = Tool {
         r#"KIND NAME by WHO [from|about NAME..] [has|wants|takes|gives THING..] [cost=N] [cost<=N] [liked=N] [every=DAYS] [level=LEVEL] ["TEXT"], or retract NAME by WHO"#.into()
     },
     questions: &[
-        Question::new("solve", "need", "the products that meet a need, in order, with their cost", solve),
         Question::new(
             "order",
             "need",
-            "the same products, as offers to their makers: statements to `add` to a document of `deals`",
+            "the cheapest products that meet a need, with their cost, as offers to their makers: statements to `add` to a document of `deals`",
             order,
         ),
         Question::new("gaps", "", "what no product can make, however liked, by how many people wait for it", gaps),
@@ -31,10 +30,8 @@ pub const TOOL: Tool<Document> = Tool {
             diff,
         ),
         Question::new("uses", "product", "the needs whose plan has this product, however liked it has to be", uses),
-        Question::new("rating", "product", "who speaks for a product, and who against it", rating),
         Question::new("why", "name", "a statement, what it comes from, and what is said about it", why),
         Question::new("find", "words", "the statements that hold all of these words", find),
-        Question::new("count", "", "how many statements there are of each kind", count),
     ],
 };
 
@@ -53,16 +50,6 @@ fn get<T>(document: &Document, name: &str, kind: &str, look: impl FnOnce(&Statem
         if found.retracted { Err(format!("{name} is retracted")) } else { Ok(look(found)) }
     });
     found.ok_or(format!("nothing is called {name}; try `find`"))?
-}
-
-fn solve(document: &Document, name: &str) -> Result<Value, String> {
-    get(document, name, "need", |need| match document.plan(need) {
-        Ok(plan) => {
-            let fits = need.budget.is_none_or(|budget| plan.cost <= budget);
-            json!({"need": name, "solved": fits, "buy": plan.steps, "cost": plan.cost, "budget": need.budget})
-        }
-        Err(lacking) => json!({"need": name, "solved": false, "nobody_makes": lacking, "liked": need.liked}),
-    })
 }
 
 fn order(document: &Document, name: &str) -> Result<Value, String> {
@@ -122,7 +109,7 @@ pub fn offers(
     }
     let mut lines = vec![format!("# {name} of {payer}: {} products, cost {}", plan.steps.len(), plan.cost)];
     for step in &plan.steps {
-        let is_known = || document.rating(step).is_some_and(|(good, _)| good.contains(&payer));
+        let is_known = || document.praises(&payer, step);
         lines.push(get(document, step, "product", |product| match product.cost.unwrap_or(0) {
             _ if product.by == payer => format!("# {step} is {payer}'s own"),
             0 if is_known() => format!("# {step} of {} costs nothing", product.by),
@@ -200,13 +187,6 @@ fn uses(document: &Document, name: &str) -> Result<Value, String> {
     Ok(json!({"product": name, "helps_count": count, "helps": helped}))
 }
 
-fn rating(document: &Document, name: &str) -> Result<Value, String> {
-    get(document, name, "product", |_| ())?;
-    let (good, bad) = document.rating(name).unwrap_or_default();
-    let score = good.len() as i64 - bad.len() as i64;
-    Ok(json!({"product": name, "score": score, "for": good, "against": bad}))
-}
-
 fn show(statement: &Statement) -> Value {
     json!({
         "name": statement.name, "kind": statement.kind, "by": statement.by, "level": LEVELS[statement.level],
@@ -244,12 +224,4 @@ fn find(document: &Document, words: &str) -> Result<Value, String> {
     let mut found = First::default();
     parts.into_iter().for_each(|part| found.add(part, SHOWN));
     Ok(json!({"count": found.count, "found": found.first}))
-}
-
-fn count(document: &Document, _: &str) -> Result<Value, String> {
-    Ok(document
-        .counts()
-        .filter(|(_, count)| *count > 0)
-        .map(|(kind, count)| (kind.to_string(), json!(count)))
-        .collect())
 }

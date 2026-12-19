@@ -57,8 +57,6 @@ pub struct Document {
     names: Table,
     /// For each statement, 1 if it is retracted.
     retracted: Array<u8>,
-    /// How many statements of each kind there are.
-    counts: Array<u64>,
     /// For each statement, the place in `about` after the last mention of it, or 0.
     last_about: Array<u32>,
     /// The number of a statement about another one, and the place after the mention before, or 0.
@@ -113,11 +111,6 @@ impl Document {
         let mut statement = parse_line(&line).ok()??;
         statement.retracted = self.retracted[number as usize] != 0;
         Some(look(&statement, at))
-    }
-
-    /// How many statements of each kind there are, without the retracted ones.
-    pub fn counts(&self) -> impl Iterator<Item = (&'static str, u64)> {
-        KINDS.into_iter().enumerate().map(|(kind, name)| (name, self.counts[kind]))
     }
 
     /// Shows the statements about this one to `look`, in order.
@@ -345,9 +338,9 @@ impl Document {
         }
     }
 
-    /// Who speaks for a product, and who against it?
-    pub fn rating(&self, product: &str) -> Option<(Vec<String>, Vec<String>)> {
-        self.get(product, |_, at| at).map(|at| self.market.rating(&self.text, at))
+    /// Was the last thing that they said of this product good?
+    pub fn praises(&self, who: &str, product: &str) -> bool {
+        self.get(product, |_, at| at).is_some_and(|at| self.market.praises(&self.text, who, at))
     }
 
     /// The products that meet a need, or else the things that nobody makes.
@@ -408,7 +401,6 @@ impl lines::Document for Document {
             starts: Array::default(),
             names: Table::default(),
             retracted: Array::default(),
-            counts: Array::filled(0, KINDS.len()),
             last_about: Array::default(),
             about: Array::default(),
             market: Market::default(),
@@ -427,7 +419,7 @@ impl lines::Document for Document {
 
     fn parts(&mut self) -> Vec<&mut dyn Part> {
         let mut parts: Vec<&mut dyn Part> =
-            vec![&mut self.starts, &mut self.retracted, &mut self.counts, &mut self.last_about, &mut self.about];
+            vec![&mut self.starts, &mut self.retracted, &mut self.last_about, &mut self.about];
         parts.extend(self.names.parts());
         parts.extend(self.market.parts());
         parts.extend(self.demand.parts());
@@ -460,7 +452,6 @@ impl lines::Document for Document {
             if std::mem::replace(&mut self.retracted[number as usize], 1) == 0
                 && let Some(target) = parse_line(&target_line)?
             {
-                self.counts[rank(target.kind)] -= 1;
                 if target.kind == "product" {
                     let at = self.starts[number as usize].into();
                     self.market.retract(at);
@@ -485,18 +476,12 @@ impl lines::Document for Document {
             let (has, wants) = (numbers(&statement.has), numbers(&statement.wants));
             self.demand.add(number, statement.by, &has, &wants);
         }
-        self.counts[rank(statement.kind)] += 1;
         self.last_about.push(0);
         self.names.push(statement.name);
         self.starts.push(at as u32);
         self.retracted.push(0);
         Ok(())
     }
-}
-
-/// The place of a kind among all.
-fn rank(kind: &str) -> usize {
-    KINDS.iter().position(|known| *known == kind).expect("parsed kinds are known")
 }
 
 fn parse_line(text: &str) -> Result<Option<Statement<'_>>, String> {

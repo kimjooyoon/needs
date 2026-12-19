@@ -276,23 +276,9 @@ impl Market {
         0
     }
 
-    /// Who speaks for the product whose line starts here, and who against it.
-    pub fn rating(&self, text: &Text, product: u64) -> (Vec<String>, Vec<String>) {
-        let (mut good, mut bad) = (Vec::new(), Vec::new());
-        let mut next = self.products[self.product(product) as usize].people;
-        while next != NONE {
-            let person = self.people[next as usize];
-            let name = || text.word(person.name.into()).unwrap_or_default();
-            match self.worth(person.said) {
-                0 => {}
-                1 => good.push(name()),
-                _ => bad.push(name()),
-            }
-            next = person.next;
-        }
-        good.sort();
-        bad.sort();
-        (good, bad)
+    /// Was the last thing that they said of the product whose line starts here good?
+    pub fn praises(&self, text: &Text, who: &str, product: u64) -> bool {
+        self.person(text, self.product(product), who).is_some_and(|said| self.worth(said) > 0)
     }
 
     /// How many more people speak for a product than against it. `counts` is asked where each statement starts: who said
