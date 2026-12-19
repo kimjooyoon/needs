@@ -12,7 +12,7 @@ use crate::names::LEVELS;
 pub const TOOL: Tool<Document> = Tool {
     name: "needs",
     statement: || {
-        r#"KIND NAME by WHO [from|about NAME..] [has|wants|takes|gives THING..] [cost=N] [cost<=N] [liked=N] [every=DAYS] [level=LEVEL] ["TEXT"], or retract NAME by WHO; KIND is product (what somebody sells, also a service; it `gives` what a need `wants`), need, complaint, evidence, context and others, and no two have the same NAME"#.into()
+        r#"KIND NAME by WHO [from|about NAME..] [has|wants|takes|gives THING..] [cost=N] [cost<=N] [liked=N] [every=DAYS] [level=LEVEL] ["TEXT"], or retract NAME by WHO; KIND is product (what somebody sells, also a service; it `gives` what a need `wants`), need, complaint, evidence, context and others, and no two have the same NAME. A text that is written "~TEXT", as a whole, can be forgotten later"#.into()
     },
     questions: &[
         Question::new("gaps", "", "what no product can make, however liked, by how many people wait for it", gaps),
