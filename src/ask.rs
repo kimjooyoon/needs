@@ -10,7 +10,9 @@ use crate::names::LEVELS;
 
 pub const TOOL: Tool<Document> = Tool {
     name: "needs",
-    statement: r#"KIND NAME by WHO [from|about NAME..] [has|wants|takes|gives THING..] [cost=N] [cost<=N] [liked=N] [every=DAYS] [level=LEVEL] ["TEXT"], or retract NAME by WHO"#,
+    statement: || {
+        r#"KIND NAME by WHO [from|about NAME..] [has|wants|takes|gives THING..] [cost=N] [cost<=N] [liked=N] [every=DAYS] [level=LEVEL] ["TEXT"], or retract NAME by WHO"#.into()
+    },
     questions: &[
         Question {
             name: "solve",
