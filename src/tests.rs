@@ -634,6 +634,8 @@ fn only_who_is_heard_counts() {
     for (heard, score) in [("", 2), ("paid", 2), ("nobody", 0)] {
         assert!(is_bought("", score, heard) && !is_bought("", score + 1, heard), "{heard}");
     }
+    let document = parse(&format!("{said}retract paid1 by u1\n")).unwrap();
+    assert_eq!(["u1", "u2", "u3", "u4"].map(|who| document.praises(who, "p")), [false, true, false, true]);
     let broken = "complaint d by u1 about p\nretract paid4 by u4\n";
     assert!(!is_bought(broken, 0, "") && !is_bought(broken, 0, "paid") && is_bought(broken, 0, "nobody"));
     let (file, text) = (
