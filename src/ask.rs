@@ -64,14 +64,14 @@ pub struct Held {
 
 /// The products that meet a need, as offers to their makers, but for what is held. `can` says of a product whether its maker can take
 /// the offer now; one who can't is passed over. It is asked once for each, if `known` is the same for the needs of somebody.
-/// `counts` says of a product and of a statement about it whether whoever made that is heard: `Some(false)` is only against it.
+/// `praise` says how liked a product is, as far as it isn't for `needs` to know, see [`Document::score`].
 pub fn offers(
     document: &Document,
     name: &str,
     held: &Held,
     known: &Known,
     can: impl Fn(&Statement) -> bool,
-    counts: impl Fn(&Statement, &Statement) -> Option<bool>,
+    praise: impl Fn(&Statement, i64) -> Option<i64>,
 ) -> Result<Vec<String>, String> {
     let (payer, budget, plan) = get(document, name, "need", |need| {
         let mut need = need.clone();
@@ -84,12 +84,13 @@ pub fn offers(
             }
             s.cost.is_none_or(|cost| cost == 0) || s.by == need.by || can(s)
         };
-        let plan = document.plan_with(&need, known, takes, &counts).map_err(|lacking| {
+        let plan = document.plan_with(&need, known, takes, &praise).map_err(|lacking| {
             let anybody = Statement { liked: None, ..need.clone() };
             let mut scores = String::new();
-            let who = if let Ok(plan) = document.plan_with(&anybody, known, takes, &counts) {
-                let score =
-                    |(step, product): (&String, &u32)| format!("{step} has {}", document.score(*product, &counts));
+            let who = if let Ok(plan) = document.plan_with(&anybody, known, takes, &praise) {
+                let score = |(step, product): (&String, &u32)| {
+                    format!("{step} has {}", document.score(*product, need.liked.unwrap_or(0) as i64, &praise))
+                };
                 let all: Vec<String> = plan.steps.iter().zip(&plan.products).take(LACKING).map(score).collect();
                 scores = format!(
                     ": {} (1 for each buyer who paid, less 1 for each who complains or won a dispute)",
@@ -112,7 +113,7 @@ pub fn offers(
     }
     let mut lines = vec![format!("# {name} of {payer}: {} products, cost {}", plan.steps.len(), plan.cost)];
     for step in &plan.steps {
-        let is_known = || document.praises(&payer, step);
+        let is_known = || document.says(&payer, step) > 0;
         lines.push(get(document, step, "product", |product| match product.cost.unwrap_or(0) {
             _ if product.by == payer => format!("# {step} is {payer}'s own"),
             0 if is_known() => format!("# {step} of {} costs nothing", product.by),

@@ -322,46 +322,43 @@ impl Document {
         }
     }
 
-    /// Was the last thing that they said of this product good?
-    pub fn praises(&self, who: &str, product: &str) -> bool {
-        self.get(product, |_, at| at).is_some_and(|at| self.market.praises(&self.text, who, at))
+    /// What somebody said last of this product: 1 if it was good, -1 if not.
+    pub fn says(&self, who: &str, product: &str) -> i32 {
+        self.get(product, |_, at| at).map_or(0, |at| self.market.says(&self.text, who, at))
+    }
+
+    /// How many people speak against this product.
+    pub fn against(&self, product: &str) -> usize {
+        self.get(product, |_, at| at).map_or(0, |at| self.market.against(self.market.product(at)))
     }
 
     /// The products that meet a need, or else the things that nobody makes.
     pub fn plan(&self, need: &Statement) -> Result<Plan, Vec<String>> {
-        let is_liked = |least, product| self.market.is_liked(product, least as i64, |_| Some(true));
-        self.market.plan(&self.text, need, |product| need.liked.is_none_or(|least| is_liked(least, product)))
+        let is_liked = |product| need.liked.is_none_or(|least| self.market.score(product) >= least as i64);
+        self.market.plan(&self.text, need, is_liked)
     }
 
-    /// How many more people speak for a product than against it, of those that count.
-    pub fn score(&self, product: u32, counts: impl Fn(&Statement, &Statement) -> Option<bool>) -> i64 {
-        self.product(product, |s| self.market.score(product, |at| self.counts(s, at, &counts))).unwrap_or(0)
+    /// How liked a product is: what `praise` says, or else how many more people speak for it than against it. It can stop to
+    /// count when it has `enough`.
+    pub fn score(&self, product: u32, enough: i64, praise: impl Fn(&Statement, i64) -> Option<i64>) -> i64 {
+        self.product(product, |s| praise(s, enough)).flatten().unwrap_or_else(|| self.market.score(product))
     }
 
-    fn counts(
-        &self,
-        product: &Statement,
-        at: u64,
-        counts: impl Fn(&Statement, &Statement) -> Option<bool>,
-    ) -> Option<bool> {
-        counts(product, &parse_line(&self.text.line(at).ok()?).ok()??)
-    }
-
-    /// The same, with only some of the products, and only some of what is said of them. What is known of each product is
-    /// kept for the next needs of the same person.
+    /// The same, with only some of the products, and with other praise. What is known of each product is kept for the next
+    /// needs of the same person.
     pub fn plan_with(
         &self,
         need: &Statement,
         known: &Known,
         takes: impl Fn(&Statement) -> bool,
-        counts: impl Fn(&Statement, &Statement) -> Option<bool>,
+        praise: impl Fn(&Statement, i64) -> Option<i64>,
     ) -> Result<Plan, Vec<String>> {
-        let is_liked = |product, s: &Statement| {
-            let counts = |at| self.counts(s, at, &counts);
-            need.liked.is_none_or(|least| self.market.is_liked(product, least as i64, counts))
-        };
+        let is_liked = |product, least| self.score(product, least, &praise) >= least;
         let takes = |product| {
-            let look = || self.product(product, |s| takes(s) && is_liked(product, s)).unwrap_or(false);
+            let look = || {
+                self.product(product, &takes).unwrap_or(false)
+                    && need.liked.is_none_or(|least| is_liked(product, least as i64))
+            };
             *known.borrow_mut().entry((product, need.liked)).or_insert_with(look)
         };
         self.market.plan(&self.text, need, takes)

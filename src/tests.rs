@@ -88,7 +88,7 @@ fn ask(store: &mut Store<Document>, question: &str, argument: &str) -> Result<St
     if question != "order" {
         return TOOL.ask(store, question, argument);
     }
-    let lines = offers(store.read()?, argument, &Held::default(), &Known::default(), |_| true, |_, _| Some(true))?;
+    let lines = offers(store.read()?, argument, &Held::default(), &Known::default(), |_| true, |_, _| None)?;
     Ok(lines.join("\n"))
 }
 
@@ -182,7 +182,7 @@ fn a_cheap_product_stops_no_order() {
             &Held::default(),
             &Known::default(),
             |_| true,
-            |_, _| Some(true),
+            |_, _| None,
         )
         .unwrap()
     };
@@ -577,106 +577,50 @@ retract old by joe
         &Held::default(),
         &Known::default(),
         |product| product.by != "ann",
-        |_, _| Some(true),
+        |_, _| None,
     )
     .unwrap_err();
     assert_eq!(error, "nobody who could take an offer now makes y");
     let only_own = format!("{text}product mine by ann gives z cost=3\nneed z by ann wants z");
     let said =
-        offers(&parse(&only_own).unwrap(), "z", &Held::default(), &Known::default(), |_| false, |_, _| Some(true))
-            .unwrap();
+        offers(&parse(&only_own).unwrap(), "z", &Held::default(), &Known::default(), |_| false, |_, _| None).unwrap();
     assert_eq!(said[1], "# mine is ann's own", "nobody has to be able to take it");
     let lacking = |count: u64| {
         let text = format!("need n by ann wants {}", (0..count).map(|i| format!("t{i} ")).collect::<String>());
-        offers(&parse(&text).unwrap(), "n", &Held::default(), &Known::default(), |_| true, |_, _| Some(true))
-            .unwrap_err()
+        offers(&parse(&text).unwrap(), "n", &Held::default(), &Known::default(), |_| true, |_, _| None).unwrap_err()
     };
     assert!(lacking(20).ends_with("t19") && lacking(21).ends_with("t19 and more"));
     let held = Held { gives: vec!["x".into()], takes: vec!["u".into()], cost: 5 };
     assert_eq!(
-        offers(&parse(text).unwrap(), "one", &held, &Known::default(), |_| true, |_, _| Some(true)).unwrap_err(),
+        offers(&parse(text).unwrap(), "one", &held, &Known::default(), |_| true, |_, _| None).unwrap_err(),
         "nobody makes u"
     );
     let held = Held { takes: Vec::new(), cost: 6, ..held };
-    let error =
-        offers(&parse(text).unwrap(), "one", &held, &Known::default(), |_| true, |_, _| Some(true)).unwrap_err();
+    let error = offers(&parse(text).unwrap(), "one", &held, &Known::default(), |_| true, |_, _| None).unwrap_err();
     assert_eq!(error, "this costs 9, and joe has 8 for it");
     std::fs::remove_file(&file).unwrap();
 }
 
-/// Whoever is heard for one thing that they said counts with the last one. Whatever is said, the product is there.
+/// The last thing that somebody said counts, until they take it back. Who uses this can know better how liked something is.
 #[test]
-fn only_who_is_heard_counts() {
-    let said = "product p by mal gives x cost=3\nevidence paid1 by u1 about p level=purchased\n\
-                evidence a by u2 about p level=purchased\ncomplaint b by u3 about p\n\
-                evidence paid4 by u4 about p level=purchased\ncomplaint c by u4 about p\nretract c by u4\n";
-    let is_bought = |more: &str, liked: u64, heard: &str| {
+fn the_last_word_counts() {
+    let said = "product p by mal gives x cost=3\nevidence a by u1 about p level=purchased\n\
+                evidence b by u2 about p level=purchased\ncomplaint c by u3 about p\n\
+                evidence d by u4 about p level=purchased\ncomplaint e by u4 about p\nretract e by u4\n";
+    let is_bought = |more: &str, liked: u64, praise: Option<i64>| {
         let document = parse(&format!("{said}{more}need n by ann wants x liked={liked}\n")).unwrap();
-        assert!(document.gaps(5, 1).missing.is_empty());
-        let counts = |_: &Statement, said: &Statement| said.name.starts_with(heard).then_some(true);
-        let order = offers(&document, "n", &Held::default(), &Known::default(), |_| true, counts).is_ok();
-        assert!(!heard.is_empty() || order == document.get("n", |need, _| document.plan(need).is_ok()).unwrap());
+        assert!(document.gaps(5, 1).missing.is_empty(), "whatever is said, the product is there");
+        let order = offers(&document, "n", &Held::default(), &Known::default(), |_| true, |_, _| praise).is_ok();
+        assert!(praise.is_some() || order == document.get("n", |need, _| document.plan(need).is_ok()).unwrap());
         order
     };
-    for (heard, score) in [("", 2), ("paid", 2), ("nobody", 0)] {
-        assert!(is_bought("", score, heard) && !is_bought("", score + 1, heard), "{heard}");
+    for (praise, score) in [(None, 2), (Some(1), 1), (Some(0), 0)] {
+        assert!(is_bought("", score, praise) && !is_bought("", score + 1, praise), "{praise:?}");
     }
-    let document = parse(&format!("{said}retract paid1 by u1\n")).unwrap();
-    assert_eq!(["u1", "u2", "u3", "u4"].map(|who| document.praises(who, "p")), [false, true, false, true]);
-    let broken = "complaint d by u1 about p\nretract paid4 by u4\n";
-    assert!(!is_bought(broken, 0, "") && !is_bought(broken, 0, "paid") && is_bought(broken, 0, "nobody"));
-    let (file, text) = (
-        std::env::temp_dir().join(format!("heard-{}", std::process::id())),
-        format!("{said}need n by ann wants x liked=2\n"),
-    );
-    std::fs::write(&file, text).unwrap();
-    let mut store = lines::Store::<Document>::with_keys(file.to_str().unwrap(), "nowhere".into());
-    assert!(ask(&mut store, "order", "n").unwrap().ends_with("offer n.p ann 3 mal"), "here everybody is heard");
-    std::fs::remove_file(&file).unwrap();
-    // Who is heard only against it adds nothing with praise, and takes one away with a complaint.
-    let document = parse(&format!("{said}need n by ann wants x liked=0\n")).unwrap();
-    for (heard, liked) in [("paid", true), ("b", false)] {
-        let counts = |_: &Statement, said: &Statement| said.name.starts_with(heard).then_some(false);
-        let order = offers(&document, "n", &Held::default(), &Known::default(), |_| true, counts);
-        assert_eq!(order.is_ok(), liked, "{heard}");
-        assert!(!is_bought("", 1, "b"));
-    }
-}
-
-/// Whoever sells to many would be slow to buy from.
-#[test]
-fn only_as_many_voices_are_asked_as_it_takes() {
-    let said = |i: u32| format!("evidence e{i} by u{i} about p level=purchased\n");
-    let text: String = (0..500).map(said).collect();
-    let text = format!("product p by bob gives a cost=1\n{text}complaint c by eve about p\n");
-    // Some are heard, some only against it, and some not at all.
-    let [met] = rounds(2_000, |_, dice| {
-        let (count, least) = (dice.roll(8), dice.roll(5));
-        let heard: Vec<Option<bool>> =
-            (0..count).map(|_| [None, Some(false), Some(true)][dice.roll(3) as usize]).collect();
-        let kinds = [("evidence", " level=purchased"), ("evidence", " level=purchased"), ("complaint", "")];
-        let said = |i| {
-            let ((kind, level), who) = (kinds[dice.roll(3) as usize], dice.roll(6));
-            format!("{kind} e{i} by u{who} about p{level}\n")
-        };
-        let said: String = (0..count).map(said).collect();
-        let text = format!("product p by bob gives a cost=1\n{said}need n by ann wants a liked={least}\n");
-        let document = parse(&text).unwrap();
-        let counts = |_: &Statement, said: &Statement| heard[said.name[1..].parse::<usize>().unwrap()];
-        let met = document.get("n", |need, _| document.plan_with(need, &Known::default(), |_| true, counts).is_ok());
-        assert_eq!(met, Some(document.score(0, counts) >= least as i64), "{text}{heard:?}");
-        [u64::from(met == Some(true) && least > 0)]
-    });
-    assert!(met > 100, "{met}");
-    for (least, is_met, most) in [(3, true, 5), (499, true, 501), (500, false, 1), (501, false, 1)] {
-        let document = parse(&format!("{text}need n by ann wants a liked={least}\n")).unwrap();
-        let asked = std::cell::RefCell::new(std::collections::HashSet::new());
-        let counts = |_: &Statement, said: &Statement| {
-            asked.borrow_mut().insert(said.name.to_string());
-            Some(true)
-        };
-        let met = document.get("n", |need, _| document.plan_with(need, &Known::default(), |_| true, counts).is_ok());
-        assert_eq!(met, Some(is_met), "{least}");
-        assert!(asked.borrow().len() <= most, "{least}: {}", asked.borrow().len());
-    }
+    assert!(!is_bought("", 0, Some(-1)));
+    let broken = "complaint f by u1 about p\nretract d by u4\n";
+    assert!(!is_bought(broken, 0, None) && is_bought(broken, 0, Some(0)));
+    let document = parse(&format!("{said}retract a by u1\n")).unwrap();
+    assert_eq!(["u1", "u2", "u3", "u4", "u5"].map(|who| document.says(who, "p")), [0, 1, -1, 1, 0]);
+    assert_eq!((document.against("p"), document.against("q")), (1, 0));
 }

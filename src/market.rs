@@ -114,8 +114,6 @@ struct Link {
 }
 
 const NONE: u32 = u32::MAX;
-/// Whoever says more than this about one product is heard only for the last of it.
-const LOOKED_AT: usize = 100;
 const RETRACTED: u32 = u32::MAX;
 
 #[derive(Debug, PartialEq)]
@@ -276,31 +274,18 @@ impl Market {
         0
     }
 
-    /// Was the last thing that they said of the product whose line starts here good?
-    pub fn praises(&self, text: &Text, who: &str, product: u64) -> bool {
-        self.person(text, self.product(product), who).is_some_and(|said| self.worth(said) > 0)
+    /// What somebody said last of the product whose line starts here: 1 if it was good, -1 if not.
+    pub fn says(&self, text: &Text, who: &str, product: u64) -> i32 {
+        self.person(text, self.product(product), who).map_or(0, |said| self.worth(said))
     }
 
-    /// How many more people speak for a product than against it. `counts` is asked where each statement starts: who said
-    /// something that is `Some(true)` is heard, whatever they said last, and after `Some(false)` only against it.
-    pub fn score(&self, product: u32, counts: impl Fn(u64) -> Option<bool>) -> i64 {
-        self.judges_of(product).map(|person| self.heard(&person, &counts)).sum()
+    /// How many more people speak for a product than against it.
+    pub fn score(&self, product: u32) -> i64 {
+        self.judges_of(product).map(|person| i64::from(self.worth(person.said))).sum()
     }
 
-    /// Is the score at least this? Asks only until that is clear: first those who speak against it.
-    pub fn is_liked(&self, product: u32, least: i64, counts: impl Fn(u64) -> Option<bool>) -> bool {
-        let (against, others): (Vec<Person>, Vec<Person>) = self
-            .judges_of(product)
-            .filter(|person| self.worth(person.said) != 0)
-            .partition(|person| self.worth(person.said) < 0);
-        let mut score: i64 = against.iter().map(|person| self.heard(person, &counts)).sum();
-        for (asked, person) in others.iter().enumerate() {
-            if score >= least || score + ((others.len() - asked) as i64) < least {
-                break;
-            }
-            score += self.heard(person, &counts);
-        }
-        score >= least
+    pub fn against(&self, product: u32) -> usize {
+        self.judges_of(product).filter(|person| self.worth(person.said) < 0).count()
     }
 
     /// All who said something of a product.
@@ -308,15 +293,6 @@ impl Market {
         let people = |at: u32| (at != NONE).then(|| self.people[at as usize]);
         let first = people(self.products[product as usize].people);
         std::iter::successors(first, move |person| people(person.next))
-    }
-
-    /// What somebody adds to the score.
-    fn heard(&self, person: &Person, counts: impl Fn(u64) -> Option<bool>) -> i64 {
-        let voice = |at: u32| (at != NONE).then(|| self.voices[at as usize]);
-        let voices =
-            std::iter::successors(voice(person.said), |said| voice(said.before)).filter(|said| said.worth != 0);
-        let heard = voices.take(LOOKED_AT).filter_map(|said| counts(said.at.into())).max();
-        heard.map_or(0, |heard| self.worth(person.said).min(heard.into()).into())
     }
 
     /// Is it sold, and not one that the buyer speaks against?
