@@ -5,12 +5,10 @@ edition = "2024"
 publish = false
 default-run = "needs"
 
-[[bin]]
-name = "formal"
-path = "tools/formal.rs"
+[workspace]
+members = ["tools"]
 
 [dependencies]
-formal = { git = "https://github.com/kimjooyoon/formal" }
 bytemuck = { version = "1", features = ["derive"] }
 lines = { git = "https://github.com/kimjooyoon/lines" }
 
