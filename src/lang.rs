@@ -19,13 +19,14 @@
 
 use std::cmp::Reverse;
 use std::collections::{BTreeSet, HashMap, HashSet};
+use std::ops::Range;
 use std::thread;
 
 use lines::events::{self, LONG_NAME, NAME};
 use lines::{Array, Part, Signer, Table, Text};
 
 use crate::ask::Known;
-use crate::demand::{Demand, Outcome};
+use crate::demand::{ADDED, Demand, JUDGED, Outcome, RETRACTED};
 use crate::market::{Market, Plan};
 use crate::names::{EVIDENCE_RANK, KINDS, LEVELS};
 
@@ -107,10 +108,14 @@ impl Document {
 
     fn show<T>(&self, number: u32, look: impl FnOnce(&Statement, u64) -> T) -> Option<T> {
         let at = self.starts[number as usize].into();
-        let line = self.text.line(at).ok()?;
-        let mut statement = parse_line(&line).ok()??;
-        statement.retracted = self.retracted[number as usize] != 0;
-        Some(look(&statement, at))
+        self.read(at, |mut statement| {
+            statement.retracted = self.retracted[number as usize] != 0;
+            look(&statement, at)
+        })
+    }
+
+    fn read<T>(&self, at: u64, look: impl FnOnce(Statement) -> T) -> Option<T> {
+        Some(look(parse_line(&self.text.line(at).ok()?).ok()??))
     }
 
     /// Shows the last statements about this one to `look`, in order. Returns how many there are too.
@@ -126,12 +131,10 @@ impl Document {
     /// Works on all statements, side by side. `look` gets the number and the line of each, and puts together
     /// what is to be known of them. The results are in the order of the document.
     fn each<T: Send + Default>(&self, look: impl Fn(&mut T, usize, &str) + Sync) -> Result<Vec<T>, String> {
-        let workers = thread::available_parallelism().map_or(1, |n| n.get());
-        let share = self.starts.len().div_ceil(workers).max(1);
-        let work = |start: usize| {
-            let (mut made, mut number) = (T::default(), start);
-            let end = if start + share < self.starts.len() { self.starts[start + share].into() } else { u64::MAX };
-            let read = self.text.lines(self.starts[start].into()..end, |at, line| {
+        let work = |share: Range<usize>| {
+            let (mut made, mut number) = (T::default(), share.start);
+            let end = if share.end < self.starts.len() { self.starts[share.end].into() } else { u64::MAX };
+            let read = self.text.lines(self.starts[share.start].into()..end, |at, line| {
                 if number < self.starts.len() && u64::from(self.starts[number]) == at {
                     look(&mut made, number, line);
                     number += 1;
@@ -139,11 +142,7 @@ impl Document {
             });
             read.map(|_| made).map_err(|e| e.to_string())
         };
-        thread::scope(|scope| {
-            let starts = (0..self.starts.len()).step_by(share);
-            let running: Vec<_> = starts.map(|start| scope.spawn(move || work(start))).collect();
-            running.into_iter().map(|part| part.join().expect("no panic")).collect()
-        })
+        side_by_side(self.starts.len(), work).into_iter().collect()
     }
 
     /// Shows `look` the statements whose lines hold all of these words, which are in small letters.
@@ -192,15 +191,10 @@ impl Document {
             };
             needs.iter().filter_map(outcome).collect()
         };
-        let workers = thread::available_parallelism().map_or(1, |n| n.get());
         if needs.len() < 64 {
             return work(needs);
         }
-        thread::scope(|scope| {
-            let running: Vec<_> =
-                needs.chunks(needs.len().div_ceil(workers)).map(|needs| scope.spawn(move || work(needs))).collect();
-            running.into_iter().flat_map(|part| part.join().expect("no panic")).collect()
-        })
+        side_by_side(needs.len(), |share| work(&needs[share])).into_iter().flatten().collect()
     }
 
     /// Finds out again what the needs lack that have changed, or whose market has. Returns how much work that was.
@@ -289,8 +283,7 @@ impl Document {
     }
 
     fn product<T>(&self, product: u32, look: impl FnOnce(&Statement) -> T) -> Option<T> {
-        let line = self.text.line(self.market.line(product)).ok()?;
-        Some(look(&parse_line(&line).ok()??))
+        self.read(self.market.line(product), |statement| look(&statement))
     }
 
     /// For each thing in a line that nobody spoke of before: the things that others call by some of its words, or by
@@ -332,7 +325,7 @@ impl Document {
             let judged = |target: &Statement, line| (target.kind == "product" && target.by != statement.by, line);
             if let Some((true, product)) = self.get(name, judged) {
                 let product = self.market.product(product);
-                self.demand.judged(product, statement.by);
+                self.demand.change(product, JUDGED, statement.by);
                 self.market.judge(product, statement.by, (at, good), take_back);
             }
         }
@@ -468,9 +461,9 @@ impl lines::Document for Document {
                 && let Some(target) = parse_line(&target_line)?
             {
                 if target.kind == "product" {
-                    let at = self.starts[number as usize].into();
-                    self.market.retract(at);
-                    self.demand.retracted(self.market.product(at));
+                    let product = self.market.product(self.starts[number as usize].into());
+                    self.market.retract(product);
+                    self.demand.change(product, RETRACTED, statement.by);
                 }
                 self.judge(&target, self.starts[number as usize], true);
             }
@@ -479,7 +472,7 @@ impl lines::Document for Document {
         self.judge(&statement, at as u32, false);
         if statement.kind == "product" {
             let product = self.market.add(at, &statement);
-            self.demand.added(product);
+            self.demand.change(product, ADDED, statement.by);
         }
         let number = self.starts.len() as u32;
         for target in statement.about.iter().filter_map(|name| self.number(name)).collect::<BTreeSet<_>>() {
@@ -497,6 +490,18 @@ impl lines::Document for Document {
         self.retracted.push(0);
         Ok(())
     }
+}
+
+/// Does work on so many things in shares, on all cores. The results are in order.
+fn side_by_side<T: Send>(count: usize, work: impl Fn(Range<usize>) -> T + Sync) -> Vec<T> {
+    let workers = thread::available_parallelism().map_or(1, |n| n.get());
+    let share = count.div_ceil(workers).max(1);
+    let work = &work;
+    thread::scope(|scope| {
+        let shares = (0..count).step_by(share).map(|start| start..count.min(start + share));
+        let running: Vec<_> = shares.map(|share| scope.spawn(move || work(share))).collect();
+        running.into_iter().map(|part| part.join().expect("no panic")).collect()
+    })
 }
 
 fn parse_line(line: &str) -> Result<Option<Statement<'_>>, String> {

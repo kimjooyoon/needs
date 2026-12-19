@@ -156,9 +156,13 @@ impl Market {
         Walk { market: self, round: 0, seen, found, things: Vec::new() }
     }
 
-    pub fn name(&self, thing: u32) -> String {
+    fn letters(&self, thing: u32) -> &[u8] {
         let start = if thing == 0 { 0 } else { self.ends[thing as usize - 1].end as usize };
-        String::from_utf8_lossy(self.names.slice(start..self.ends[thing as usize].end as usize)).into()
+        self.names.slice(start..self.ends[thing as usize].end as usize)
+    }
+
+    pub fn name(&self, thing: u32) -> String {
+        String::from_utf8_lossy(self.letters(thing)).into()
     }
 
     pub fn names(&self) -> impl Iterator<Item = String> {
@@ -166,8 +170,8 @@ impl Market {
     }
 
     pub fn parts(&mut self) -> Vec<&mut dyn Part> {
-        let mut parts: Vec<&mut dyn Part> = vec![&mut self.products, &mut self.links, &mut self.names, &mut self.ends];
-        parts.extend([&mut self.sources as &mut dyn Part]);
+        let mut parts: Vec<&mut dyn Part> =
+            vec![&mut self.products, &mut self.links, &mut self.names, &mut self.ends, &mut self.sources];
         parts.extend(self.things.parts().into_iter().chain(self.said.parts()));
         parts
     }
@@ -175,31 +179,31 @@ impl Market {
     /// Takes in a product, whose line starts at this position of the text, and gives its number.
     pub fn add(&mut self, at: u64, product: &Statement) -> u32 {
         let number = self.products.len() as u32;
-        let takes = self.links.len();
-        for word in &product.takes {
-            let thing = self.number(word);
-            let next = std::mem::replace(&mut self.ends[thing as usize].taken, self.links.len() as u32);
-            self.links.push(Link { thing, product: number, next });
-        }
-        let gives = self.links.len();
-        for word in &product.gives {
-            let thing = self.number(word);
-            let next = std::mem::replace(&mut self.ends[thing as usize].given, self.links.len() as u32);
-            self.links.push(Link { thing, product: number, next });
-        }
+        let takes = self.link(number, &product.takes, |thing| &mut thing.taken);
+        let gives = self.link(number, &product.gives, |thing| &mut thing.given);
         if takes == gives {
             self.sources.push(number);
         }
-        let cost = product.cost.unwrap_or(0) as u32;
-        let (line, takes, gives) = (at as u32, takes as u32, gives as u32);
+        let (line, cost) = (at as u32, product.cost.unwrap_or(0) as u32);
         self.products.push(Product { line, cost, takes, gives, people: [0; 2] });
         number
     }
 
-    /// Sells the product whose line starts here no more.
-    pub fn retract(&mut self, at: u64) {
-        let product = self.product(at) as usize;
-        self.products[product].cost = RETRACTED;
+    /// Links a product to all that it takes, or gives. `last` is where a thing has its last link of that kind. Returns
+    /// where these links begin.
+    fn link(&mut self, product: u32, things: &[&str], last: fn(&mut Thing) -> &mut u32) -> u32 {
+        let start = self.links.len() as u32;
+        for word in things {
+            let thing = self.number(word);
+            let next = std::mem::replace(last(&mut self.ends[thing as usize]), self.links.len() as u32);
+            self.links.push(Link { thing, product, next });
+        }
+        start
+    }
+
+    /// Sells this product no more.
+    pub fn retract(&mut self, product: u32) {
+        self.products[product as usize].cost = RETRACTED;
     }
 
     /// The number of the product whose line starts here.
@@ -255,11 +259,7 @@ impl Market {
     }
 
     pub fn find(&self, name: &str) -> Option<u32> {
-        self.things.find(name, |thing| {
-            let end = self.ends[thing as usize].end as usize;
-            let start = if thing == 0 { 0 } else { self.ends[thing as usize - 1].end as usize };
-            self.names.slice(start..end) == name.as_bytes()
-        })
+        self.things.find(name, |thing| self.letters(thing) == name.as_bytes())
     }
 
     fn takes(&self, product: u32) -> Range<usize> {
@@ -275,9 +275,8 @@ impl Market {
 
     /// The products of this link and of those before it.
     fn linked(&self, last: u32) -> impl Iterator<Item = u32> {
-        let link = |at: u32| (at != NONE).then_some(at);
-        let links = std::iter::successors(link(last), move |at| link(self.links[*at as usize].next));
-        links.map(|at| self.links[at as usize].product)
+        let link = |at: u32| (at != NONE).then(|| self.links[at as usize]);
+        std::iter::successors(link(last), move |found| link(found.next)).map(|found| found.product)
     }
 
     /// The products that take a thing.

@@ -2,7 +2,6 @@
 //! can concern are planned again.
 
 use std::collections::HashSet;
-use std::ops::Range;
 
 use bytemuck::{Pod, Zeroable};
 use lines::{Array, Part};
@@ -27,13 +26,13 @@ struct Change {
     product: u32,
     /// [`ADDED`], [`RETRACTED`] or [`JUDGED`].
     what: u32,
-    /// A hash of who judged it.
+    /// A hash of who did that.
     who: u32,
 }
 
-const ADDED: u32 = 0;
-const RETRACTED: u32 = 1;
-const JUDGED: u32 = 2;
+pub const ADDED: u32 = 0;
+pub const RETRACTED: u32 = 1;
+pub const JUDGED: u32 = 2;
 
 #[derive(Clone, Copy, Pod, Zeroable)]
 #[repr(C)]
@@ -108,16 +107,9 @@ impl Demand {
         self.needs[need].outcome == SOLVED
     }
 
-    pub fn added(&mut self, product: u32) {
-        self.changed.push(Change { product, what: ADDED, who: 0 });
-    }
-
-    pub fn retracted(&mut self, product: u32) {
-        self.changed.push(Change { product, what: RETRACTED, who: 0 });
-    }
-
-    pub fn judged(&mut self, product: u32, who: &str) {
-        self.changed.push(Change { product, what: JUDGED, who: hash(who) });
+    /// Takes in what somebody did to a product: [`ADDED`], [`RETRACTED`] or [`JUDGED`].
+    pub fn change(&mut self, product: u32, what: u32, who: &str) {
+        self.changed.push(Change { product, what, who: hash(who) });
     }
 
     pub fn changed(&self) -> Vec<u32> {
@@ -141,13 +133,8 @@ impl Demand {
     /// What a need has and wants.
     pub fn need(&self, need: usize) -> (&[u32], &[u32]) {
         let Need { has, wants, .. } = self.needs[need];
-        let things = |range: Range<u32>| self.things.slice(range.start as usize..range.end as usize);
-        (things(has..wants), things(wants..self.needs_end(need)))
-    }
-
-    fn concerns(&self, need: usize, reach: &Reach) -> bool {
-        let (has, wants) = self.need(need);
-        reach.concerns(has, wants)
+        let end = if need + 1 < self.needs.len() { self.needs[need + 1].has as usize } else { self.things.len() };
+        (self.things.slice(has as usize..wants as usize), self.things.slice(wants as usize..end))
     }
 
     /// Can one of the changes have another outcome for this need, if it reaches it? If a change can't, the search finds
@@ -162,21 +149,18 @@ impl Demand {
             })
     }
 
-    fn needs_end(&self, need: usize) -> u32 {
-        if need + 1 < self.needs.len() { self.needs[need + 1].has } else { self.things.len() as u32 }
-    }
-
     /// The needs whose outcome isn't known, or may be another since the last time.
     pub fn open(&self, reach: Option<&Reach>, cost: impl Fn(u32) -> u64) -> Vec<usize> {
         // (many may say something, and for a need only its own people count)
         let (judged, market): (Vec<Change>, Vec<Change>) =
             (0..self.changed.len()).map(|at| self.changed[at]).partition(|change| change.what == JUDGED);
         let judges = judged.iter().map(|change| change.who).collect();
-        let is_open = |need: &usize| {
-            self.needs[*need].outcome == UNKNOWN
-                || reach
-                    .is_some_and(|reach| self.concerns(*need, reach) && self.matters(*need, &judges, &market, &cost))
+        let is_reached = |need: usize, reach: &Reach| {
+            let (has, wants) = self.need(need);
+            reach.concerns(has, wants) && self.matters(need, &judges, &market, &cost)
         };
+        let is_open =
+            |need: &usize| self.needs[*need].outcome == UNKNOWN || reach.is_some_and(|reach| is_reached(*need, reach));
         (0..self.needs.len()).filter(is_open).collect()
     }
 
@@ -211,8 +195,7 @@ impl Demand {
         // What earlier outcomes left is dropped when it is most of the list.
         let used = |need: usize| self.lacking(need).count() + self.buys(need).count();
         if self.links.len() > 2 * (0..self.needs.len()).map(used).sum::<usize>() + self.needs.len() {
-            let known = (0..self.needs.len()).filter(|need| self.needs[*need].outcome != UNKNOWN);
-            let all: Vec<_> = known.map(|need| (need, self.outcome(need))).collect();
+            let all: Vec<_> = (0..self.needs.len()).filter_map(|need| Some((need, self.known(need)?))).collect();
             self.links = Array::default();
             all.into_iter().for_each(|(need, outcome)| self.keep(need, outcome));
         }
@@ -225,15 +208,11 @@ impl Demand {
 
     /// What came out the last time, if anything did.
     pub fn known(&self, need: usize) -> Option<Outcome> {
-        (self.needs[need].outcome != UNKNOWN).then(|| self.outcome(need))
-    }
-
-    /// What came out the last time.
-    fn outcome(&self, need: usize) -> Outcome {
         match self.needs[need].outcome {
-            SOLVED | UNKNOWN => Outcome::Solved(self.buys(need).collect()),
-            TOO_DEAR => Outcome::TooDear(self.buys(need).collect()),
-            _ => Outcome::Lacks(self.lacking(need).collect()),
+            UNKNOWN => None,
+            SOLVED => Some(Outcome::Solved(self.buys(need).collect())),
+            TOO_DEAR => Some(Outcome::TooDear(self.buys(need).collect())),
+            _ => Some(Outcome::Lacks(self.lacking(need).collect())),
         }
     }
 

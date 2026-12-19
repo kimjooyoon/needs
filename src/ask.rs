@@ -128,24 +128,6 @@ pub fn offers(
     Ok(lines)
 }
 
-/// The first of many things, and how many there are.
-#[derive(Default)]
-struct First {
-    count: usize,
-    first: Vec<Value>,
-}
-
-impl First {
-    fn add(&mut self, other: First, most: usize) {
-        self.count += other.count;
-        self.first.extend(other.first.into_iter().take(most.saturating_sub(self.first.len())));
-    }
-
-    fn one(value: impl FnOnce() -> Value, so_far: &First, most: usize) -> First {
-        First { count: 1, first: if so_far.first.len() < most { vec![value()] } else { Vec::new() } }
-    }
-}
-
 fn gaps(document: &Document, _: &str) -> Result<Value, String> {
     let gaps = document.gaps(SHOWN, 10);
     let missing = gaps.missing.iter();
@@ -216,14 +198,17 @@ fn why(document: &Document, name: &str) -> Result<Value, String> {
 
 fn find(document: &Document, words: &str) -> Result<Value, String> {
     let words: Vec<String> = words.split_whitespace().map(str::to_lowercase).collect();
-    let parts = document.search(&words, |found: &mut First, s| {
+    let parts = document.search(&words, |(count, first): &mut (usize, Vec<Value>), s| {
         let things = [&s.has, &s.wants, &s.takes, &s.gives].into_iter().flatten().copied().collect::<Vec<_>>();
         let text = format!("{} {} {} {} {}", s.name, s.kind, s.by, s.text, things.join(" ")).to_lowercase();
         if words.iter().all(|word| text.contains(word)) {
-            found.add(First::one(|| show(s), found, SHOWN), SHOWN);
+            *count += 1;
+            if first.len() < SHOWN {
+                first.push(show(s));
+            }
         }
     })?;
-    let mut found = First::default();
-    parts.into_iter().for_each(|part| found.add(part, SHOWN));
-    Ok(json!({"count": found.count, "found": found.first}))
+    let count: usize = parts.iter().map(|(count, _)| count).sum();
+    let found: Vec<Value> = parts.into_iter().flat_map(|(_, first)| first).take(SHOWN).collect();
+    Ok(json!({"count": count, "found": found}))
 }
