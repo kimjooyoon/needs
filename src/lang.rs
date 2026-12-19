@@ -386,7 +386,9 @@ impl Document {
             Some(by) if statement.kind == "retract" && by != statement.by => {
                 Err(format!("only {by} can retract {}", statement.name))
             }
-            Some(_) if statement.kind != "retract" => Err(format!("{} is defined already", statement.name)),
+            Some(_) if statement.kind != "retract" => {
+                Err(format!("{} is defined already; a need and a product can't share a name", statement.name))
+            }
             _ => Ok(Some(statement)),
         }
     }
