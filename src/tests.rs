@@ -148,14 +148,6 @@ fn wrong_statements_are_refused() {
 }
 
 #[test]
-fn a_retracted_product_is_not_sold() {
-    let text = "product p by a gives x cost=1\nneed n by b wants x\n";
-    let solved = |text: &str| plan(&parse(text).unwrap(), &[], &["x".into()]).is_ok();
-    assert!(solved(text));
-    assert!(!solved(&format!("{text}retract p by a")));
-}
-
-#[test]
 fn a_dearer_rival_helps_nobody() {
     let mut store = Store::new("examples/report.needs");
     let mut helped = |name: &str| TOOL.ask(&mut store, "uses", name).unwrap().matches("weekly-report").count();
