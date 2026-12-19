@@ -161,6 +161,10 @@ impl Market {
         String::from_utf8_lossy(self.names.slice(start..self.ends[thing as usize].end as usize)).into()
     }
 
+    pub fn names(&self) -> impl Iterator<Item = String> {
+        (0..self.ends.len() as u32).map(|thing| self.name(thing))
+    }
+
     pub fn parts(&mut self) -> Vec<&mut dyn Part> {
         let mut parts: Vec<&mut dyn Part> = vec![&mut self.products, &mut self.links, &mut self.names, &mut self.ends];
         parts.extend([&mut self.sources as &mut dyn Part]);

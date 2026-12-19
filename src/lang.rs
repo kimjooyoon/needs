@@ -293,6 +293,23 @@ impl Document {
         Some(look(&parse_line(&line).ok()??))
     }
 
+    /// For each thing in a line that nobody spoke of before: the things that others call by some of its words, or by
+    /// more. Who gives `german-translation` doesn't meet who wants `german`.
+    pub fn misnamed(&self, line: &str) -> Vec<(String, Vec<String>)> {
+        let Ok(Some(statement)) = parse_line(line) else { return Vec::new() };
+        let words = |name: &str| -> BTreeSet<String> { name.split(['-', '.']).map(str::to_lowercase).collect() };
+        let things = statement.gives.iter().chain(&statement.wants);
+        let new = things.filter(|thing| self.market.find(thing).is_none()).map(|thing| (thing, words(thing)));
+        let like = |(thing, own): (&&str, BTreeSet<String>)| {
+            let is_like = |other: &String| {
+                let others = words(other);
+                own.is_subset(&others) || others.is_subset(&own)
+            };
+            (thing.to_string(), self.market.names().filter(is_like).take(3).collect())
+        };
+        new.map(like).filter(|(_, others): &(_, Vec<_>)| !others.is_empty()).collect()
+    }
+
     /// The needs of somebody, the last one first: all that could be met when they were last settled, or so many
     /// of the others.
     pub fn needs_of(&self, who: &str, met: bool, most: usize) -> impl Iterator<Item = String> {
