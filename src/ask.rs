@@ -171,60 +171,49 @@ fn rating(document: &Document, name: &str) -> Result<Value, String> {
     Ok(json!({"product": name, "score": score, "for": good, "against": bad}))
 }
 
-fn show(statement: &Statement, line: usize) -> Value {
+fn show(statement: &Statement) -> Value {
     json!({
         "name": statement.name, "kind": statement.kind, "by": statement.by, "level": LEVELS[statement.level],
-        "text": statement.text, "line": line, "retracted": statement.retracted,
+        "text": statement.text, "retracted": statement.retracted,
     })
 }
 
 fn why(document: &Document, name: &str) -> Result<Value, String> {
-    let line_of = |at: u64| -> Result<usize, String> {
-        let mut line = 1;
-        document.text.lines(0..at, |_, _| line += 1).map_err(|e| e.to_string())?;
-        Ok(line)
-    };
     let mut shown: Vec<(String, Value)> = Vec::new();
     let mut next = vec![name.to_string()];
     while let Some(origin) = next.pop() {
         if shown.iter().any(|(known, _)| *known == origin) {
             continue;
         }
-        let found = document.get(&origin, |found, at| {
+        let found = document.get(&origin, |found, _| {
             next.extend(found.from.iter().map(|name| name.to_string()));
-            line_of(at).map(|line| show(found, line))
+            show(found)
         });
-        shown.push((origin, found.ok_or(format!("nothing is called {name}; try `find`"))??));
+        shown.push((origin, found.ok_or(format!("nothing is called {name}; try `find`"))?));
     }
     let mut shown = shown.into_iter().map(|(_, value)| value);
-    let mut about = Vec::new();
-    document.each(|s, line| {
-        if s.about.contains(&name) {
-            about.push(show(s, line));
-        }
-    })?;
+    let about = document.about(name, show);
     Ok(json!({"statement": shown.next(), "comes_from": shown.collect::<Vec<_>>(), "said_about_it": about}))
 }
 
 fn find(document: &Document, words: &str) -> Result<Value, String> {
     let words: Vec<String> = words.split_whitespace().map(str::to_lowercase).collect();
-    let mut found = Vec::new();
-    document.each(|s, line| {
+    let parts = document.search(&words, |found: &mut First, s| {
         let things = [&s.has, &s.wants, &s.takes, &s.gives].into_iter().flatten().copied().collect::<Vec<_>>();
         let text = format!("{} {} {} {} {}", s.name, s.kind, s.by, s.text, things.join(" ")).to_lowercase();
-        if found.len() < SHOWN && words.iter().all(|word| text.contains(word)) {
-            found.push(show(s, line));
+        if words.iter().all(|word| text.contains(word)) {
+            found.add(First::one(|| show(s), found, SHOWN), SHOWN);
         }
     })?;
-    Ok(found.into())
+    let mut found = First::default();
+    parts.into_iter().for_each(|part| found.add(part, SHOWN));
+    Ok(json!({"count": found.count, "found": found.first}))
 }
 
 fn count(document: &Document, _: &str) -> Result<Value, String> {
-    let mut counts = BTreeMap::<String, u64>::new();
-    document.each(|s, _| {
-        if !s.retracted {
-            *counts.entry(s.kind.to_string()).or_default() += 1;
-        }
-    })?;
-    Ok(json!(counts))
+    Ok(document
+        .counts()
+        .filter(|(_, count)| *count > 0)
+        .map(|(kind, count)| (kind.to_string(), json!(count)))
+        .collect())
 }

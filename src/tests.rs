@@ -27,15 +27,13 @@ struct Product {
 
 fn products(document: &Document) -> Vec<Product> {
     let owned = |words: &[&str]| words.iter().map(|word| word.to_string()).collect();
-    let mut products = Vec::new();
-    let look = |s: &Statement, _: usize| {
+    let look = |products: &mut Vec<Product>, s: &Statement| {
         if s.kind == "product" && !s.retracted {
             let (takes, gives) = (owned(&s.takes), owned(&s.gives));
             products.push(Product { name: s.name.into(), takes, gives, cost: s.cost.unwrap() });
         }
     };
-    document.each(look).unwrap();
-    products
+    document.search(&[], look).unwrap().into_iter().flatten().collect()
 }
 
 fn plan(document: &Document, has: &[String], wants: &[String]) -> Result<Plan, Vec<String>> {
@@ -263,4 +261,36 @@ fn only_what_is_liked_is_bought() {
         differ += usize::from(some != solve(format!("{market}{need}\n")));
     }
     assert!(differ > 500, "{differ}");
+}
+
+/// What is kept for `why` and `count` against a look at every statement.
+#[test]
+fn what_is_kept_is_what_is_written() {
+    let mut dice = Dice(7);
+    let mut text = String::new();
+    let mut about: Vec<Vec<String>> = Vec::new();
+    let mut retracted = std::collections::BTreeSet::new();
+    for i in 0..400 {
+        let named: std::collections::BTreeSet<_> = (0..i.min(dice.roll(4))).map(|_| dice.roll(i)).collect();
+        text += &format!(
+            "need n{i} by a about {}\n",
+            named.iter().map(|n| format!("n{n} n{n}")).collect::<Vec<_>>().join(" ")
+        );
+        named.iter().for_each(|target| about[*target as usize].push(format!("n{i}")));
+        about.push(Vec::new());
+        if dice.roll(5) == 0 {
+            let wrong = dice.roll(i + 1);
+            retracted.insert(wrong);
+            text += &format!("retract n{wrong} by a\n");
+        }
+    }
+    let text = text.replace("about \n", "\n");
+    let document = parse(&text).unwrap();
+    for (i, about) in about.iter().enumerate() {
+        assert_eq!(document.about(&format!("n{i}"), |s| s.name.to_string()), *about);
+    }
+    let counted: u64 = document.counts().map(|(_, count)| count).sum();
+    assert_eq!(counted, 400 - retracted.len() as u64);
+    let found = document.search(&["n39".into()], |found: &mut Vec<String>, s| found.push(s.name.to_string())).unwrap();
+    assert!(found.concat().contains(&"n39".to_string()) && found.concat().len() >= 11);
 }

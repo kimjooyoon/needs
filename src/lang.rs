@@ -13,7 +13,7 @@
 //! A document only grows. A statement refers to earlier ones, and a wrong one is
 //! retracted by a later one.
 
-use std::ops::Range;
+use std::collections::BTreeSet;
 use std::thread;
 
 use lines::{Array, Part, Signer, Table, Text};
@@ -48,6 +48,12 @@ pub struct Document {
     names: Table,
     /// For each statement, 1 if it is retracted.
     retracted: Array<u8>,
+    /// How many statements of each kind there are.
+    counts: Array<u64>,
+    /// For each statement, the place in `about` after the last mention of it, or 0.
+    last_about: Array<u32>,
+    /// The number of a statement about another one, and the place after the mention before, or 0.
+    about: Array<[u32; 2]>,
     market: Market,
 }
 
@@ -68,27 +74,66 @@ impl Document {
         Some(look(&statement, at))
     }
 
-    /// Shows every statement to `look`, with the number of its line.
-    pub fn each(&self, look: impl FnMut(&Statement, usize)) -> Result<(), String> {
-        self.part(0..self.starts.len(), 0, look)
+    /// How many statements of each kind there are, without the retracted ones.
+    pub fn counts(&self) -> impl Iterator<Item = (&'static str, u64)> {
+        KINDS.into_iter().enumerate().map(|(kind, name)| (name, self.counts[kind]))
     }
 
-    /// Shows the statements with these numbers to `look`, and counts lines from the position `from`.
-    fn part(&self, numbers: Range<usize>, from: u64, mut look: impl FnMut(&Statement, usize)) -> Result<(), String> {
-        let end = if numbers.end < self.starts.len() { self.starts[numbers.end].into() } else { u64::MAX };
-        let (mut line_number, mut number) = (0, numbers.start);
-        let read = self.text.lines(from..end, |_, line| {
-            line_number += 1;
-            if number < self.starts.len()
+    /// Shows the statements about this one to `look`, in order.
+    pub fn about<T>(&self, name: &str, mut look: impl FnMut(&Statement) -> T) -> Vec<T> {
+        let mut next = self.number(name).map_or(0, |number| self.last_about[number as usize]);
+        let mut shown = Vec::new();
+        while next > 0 {
+            let [number, before] = self.about[next as usize - 1];
+            let line = self.text.line(self.starts[number as usize].into()).unwrap_or_default();
+            if let Ok(Some(mut statement)) = parse_line(&line) {
+                statement.retracted = self.retracted[number as usize] != 0;
+                shown.push(look(&statement));
+            }
+            next = before;
+        }
+        shown.reverse();
+        shown
+    }
+
+    /// Works on all statements, side by side. `look` gets the number and the line of each, and puts together
+    /// what is to be known of them. The results are in the order of the document.
+    fn each<T: Send + Default>(&self, look: impl Fn(&mut T, usize, &str) + Sync) -> Result<Vec<T>, String> {
+        let workers = thread::available_parallelism().map_or(1, |n| n.get());
+        let share = self.starts.len().div_ceil(workers).max(1);
+        let work = |start: usize| {
+            let (mut made, mut number) = (T::default(), start);
+            let end = if start + share < self.starts.len() { self.starts[start + share].into() } else { u64::MAX };
+            let read = self.text.lines(self.starts[start].into()..end, |at, line| {
+                if number < self.starts.len() && u64::from(self.starts[number]) == at {
+                    look(&mut made, number, line);
+                    number += 1;
+                }
+            });
+            read.map(|_| made).map_err(|e| e.to_string())
+        };
+        thread::scope(|scope| {
+            let starts = (0..self.starts.len()).step_by(share);
+            let running: Vec<_> = starts.map(|start| scope.spawn(move || work(start))).collect();
+            running.into_iter().map(|part| part.join().expect("no panic")).collect()
+        })
+    }
+
+    /// Shows `look` the statements whose lines hold all of these words, which are in small letters.
+    pub fn search<T: Send + Default>(
+        &self,
+        words: &[String],
+        look: impl Fn(&mut T, &Statement) + Sync,
+    ) -> Result<Vec<T>, String> {
+        self.each(|made, number, line| {
+            let small = line.to_lowercase();
+            if words.iter().all(|word| small.contains(word))
                 && let Ok(Some(mut statement)) = parse_line(line)
-                && statement.kind != "retract"
             {
                 statement.retracted = self.retracted[number] != 0;
-                number += 1;
-                look(&statement, line_number);
+                look(made, &statement);
             }
-        });
-        read.map(|_| ()).map_err(|e| e.to_string())
+        })
     }
 
     /// Plans for every need that isn't retracted, side by side. `look` puts together what is to be known of
@@ -97,22 +142,14 @@ impl Document {
         &self,
         look: impl Fn(&mut T, &Statement, Result<Plan, Vec<String>>) + Sync,
     ) -> Result<Vec<T>, String> {
-        let workers = thread::available_parallelism().map_or(1, |n| n.get());
-        let share = self.starts.len().div_ceil(workers).max(1);
-        let work = |start: usize| {
-            let mut made = T::default();
-            let numbers = start..(start + share).min(self.starts.len());
-            self.part(numbers, self.starts[start].into(), |s, _| {
-                if s.kind == "need" && !s.retracted {
-                    look(&mut made, s, self.plan(s));
-                }
-            })?;
-            Ok(made)
-        };
-        thread::scope(|scope| {
-            let starts = (0..self.starts.len()).step_by(share);
-            let running: Vec<_> = starts.map(|start| scope.spawn(move || work(start))).collect();
-            running.into_iter().map(|part| part.join().expect("no panic")).collect()
+        self.each(|made, number, line| {
+            if self.retracted[number] == 0
+                && line.trim_start().starts_with("need")
+                && let Ok(Some(need)) = parse_line(line)
+                && need.kind == "need"
+            {
+                look(made, &need, self.plan(&need));
+            }
         })
     }
 
@@ -164,8 +201,16 @@ impl Document {
 
 impl lines::Document for Document {
     fn new(text: Text) -> Self {
-        let (starts, retracted) = (Array::default(), Array::default());
-        Document { text, starts, names: Table::default(), retracted, market: Market::default() }
+        Document {
+            text,
+            starts: Array::default(),
+            names: Table::default(),
+            retracted: Array::default(),
+            counts: Array::filled(0, KINDS.len()),
+            last_about: Array::default(),
+            about: Array::default(),
+            market: Market::default(),
+        }
     }
 
     fn text(&mut self) -> &mut Text {
@@ -177,7 +222,8 @@ impl lines::Document for Document {
     }
 
     fn parts(&mut self) -> Vec<&mut dyn Part> {
-        let mut parts: Vec<&mut dyn Part> = vec![&mut self.starts, &mut self.retracted];
+        let mut parts: Vec<&mut dyn Part> =
+            vec![&mut self.starts, &mut self.retracted, &mut self.counts, &mut self.last_about, &mut self.about];
         parts.extend(self.names.parts());
         parts.extend(self.market.parts());
         parts
@@ -201,6 +247,7 @@ impl lines::Document for Document {
             if std::mem::replace(&mut self.retracted[number as usize], 1) == 0
                 && let Some(target) = parse_line(&target_line)?
             {
+                self.counts[rank(target.kind)] -= 1;
                 if target.kind == "product" {
                     self.market.retract(self.starts[number as usize].into());
                 }
@@ -212,11 +259,23 @@ impl lines::Document for Document {
         if statement.kind == "product" {
             self.market.add(at, line, &statement);
         }
+        let number = self.starts.len() as u32;
+        for target in statement.about.iter().filter_map(|name| self.number(name)).collect::<BTreeSet<_>>() {
+            self.about.push([number, self.last_about[target as usize]]);
+            self.last_about[target as usize] = self.about.len() as u32;
+        }
+        self.counts[rank(statement.kind)] += 1;
+        self.last_about.push(0);
         self.names.push(statement.name);
         self.starts.push(at as u32);
         self.retracted.push(0);
         Ok(())
     }
+}
+
+/// The place of a kind among all.
+fn rank(kind: &str) -> usize {
+    KINDS.iter().position(|known| *known == kind).expect("parsed kinds are known")
 }
 
 fn parse_line(text: &str) -> Result<Option<Statement<'_>>, String> {
