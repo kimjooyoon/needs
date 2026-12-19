@@ -13,7 +13,7 @@ use std::collections::HashSet;
 use std::ops::Range;
 use std::thread;
 
-use lines::{Table, Text};
+use lines::{Signer, Table, Text};
 
 use crate::market::{Market, Plan};
 use crate::names::{KINDS, LEVELS};
@@ -147,6 +147,13 @@ impl lines::Document for Document {
 
     fn check(&self, line: &str) -> Result<(), String> {
         self.parse(line).map(|_| ())
+    }
+
+    fn signer<'a>(&self, line: &'a str) -> Signer<'a> {
+        match parse_line(line) {
+            Ok(Some(statement)) => Signer::Name(statement.by),
+            _ => Signer::Nobody,
+        }
     }
 
     fn add(&mut self, at: u64, line: &str) -> Result<(), String> {

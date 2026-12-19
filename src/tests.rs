@@ -180,3 +180,22 @@ fn a_long_chain_is_planned_fast() {
     assert_eq!(plan(&document, &["t0".into()], &["t100000".into()]).unwrap().cost, 100_000);
     assert!(start.elapsed().as_secs() < 5);
 }
+
+#[test]
+fn nobody_speaks_for_another() {
+    let file = std::env::temp_dir().join(format!("needs-{}", std::process::id()));
+    let (path, ours, theirs) = (file.to_str().unwrap(), file.with_extension("keys"), file.with_extension("eve"));
+    let mut store = Store::<Document>::with_keys(path, ours.clone());
+    store.key("ann").unwrap();
+    store.add("need report by ann wants pdf \"Every week\"").unwrap();
+    let mut eve = Store::<Document>::with_keys(path, theirs.clone());
+    store.add(&eve.key("eve").unwrap().0).unwrap();
+    assert!(eve.add("retract report by ann").is_err());
+    assert!(eve.add("retract report by eve").is_err());
+    eve.add("product p by eve gives pdf cost=1").unwrap();
+    // The answers don't show signatures.
+    assert!(TOOL.ask(&mut store, "why", "report").unwrap().contains(r#""text":"Every week""#));
+    assert!(TOOL.ask(&mut store, "solve", "report").unwrap().contains(r#""buy":["p"]"#));
+    std::fs::remove_file(&file).unwrap();
+    _ = [ours, theirs].map(|folder| std::fs::remove_dir_all(folder).unwrap());
+}
