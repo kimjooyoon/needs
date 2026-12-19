@@ -186,8 +186,8 @@ impl Document {
         let outcomes = self.plans(&open, |need, s, plan| {
             let outcome = match plan {
                 Err(lacking) => Outcome::Lacks(lacking.iter().filter_map(|thing| self.market.find(thing)).collect()),
-                Ok(plan) if s.budget.is_some_and(|budget| plan.cost > budget) => Outcome::TooDear,
-                Ok(_) => Outcome::Solved,
+                Ok(plan) if s.budget.is_some_and(|budget| plan.cost > budget) => Outcome::TooDear(plan.products),
+                Ok(plan) => Outcome::Solved(plan.products),
             };
             Some((need, outcome))
         });
@@ -233,13 +233,17 @@ impl Document {
         Gaps { missing_count, missing, too_dear_count: dear.len(), too_dear }
     }
 
-    /// The needs whose plan has this product, in order.
-    pub fn uses(&self, product: &str) -> Vec<String> {
-        let Some(at) = self.get(product, |_, at| at) else { return Vec::new() };
-        let concerned = self.demand.concerned(&self.market.reach_of(&[self.market.product(at)]));
-        self.plans(&concerned, |_, s, plan| {
-            plan.is_ok_and(|plan| plan.steps.iter().any(|step| step == product)).then(|| s.name.to_string())
-        })
+    /// The needs whose plan had this product when they were last settled: how many, and the first ones.
+    pub fn uses(&self, product: &str, shown: usize) -> (usize, Vec<String>) {
+        let Some(at) = self.get(product, |_, at| at) else { return (0, Vec::new()) };
+        let product = self.market.product(at);
+        let buys = |need: &usize| {
+            let is_there = self.retracted[self.demand.number(*need) as usize] == 0;
+            is_there && self.demand.buys(*need).any(|bought| bought == product)
+        };
+        let needs: Vec<usize> = (0..self.demand.len()).filter(buys).collect();
+        let name = |need: &usize| self.show(self.demand.number(*need), |s, _| s.name.to_string());
+        (needs.len(), needs.iter().take(shown).filter_map(name).collect())
     }
 
     /// Takes in, or takes back, what a statement says of products.
@@ -322,7 +326,7 @@ impl lines::Document for Document {
     }
 
     fn prepare(&mut self, question: &str) -> Result<usize, String> {
-        Ok(if question == "gaps" { self.settle() } else { 0 })
+        Ok(if matches!(question, "gaps" | "uses") { self.settle() } else { 0 })
     }
 
     fn signer<'a>(&self, line: &'a str) -> Signer<'a> {

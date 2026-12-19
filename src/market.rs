@@ -121,6 +121,8 @@ const RETRACTED: u32 = u32::MAX;
 pub struct Plan {
     /// The products to use, in order.
     pub steps: Vec<String>,
+    /// The numbers of the same products.
+    pub products: Vec<u32>,
     pub cost: u64,
 }
 
@@ -335,7 +337,7 @@ impl Market {
         let order = self.order(&best, known);
         let cost = order.iter().map(|at| u64::from(self.products[*at as usize].cost)).sum();
         let name = |at: &u32| text.word(self.products[*at as usize].name.into()).unwrap_or_default();
-        Ok(Plan { steps: order.iter().map(name).collect(), cost })
+        Ok(Plan { steps: order.iter().map(name).collect(), products: order, cost })
     }
 
     /// Finds the cheapest way to each of `goals`, for someone who has these things.

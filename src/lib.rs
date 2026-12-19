@@ -9,6 +9,9 @@ mod names;
 #[cfg(test)]
 mod tests;
 
+pub use ask::TOOL;
+pub use lang::{Document, Statement};
+
 /// One answer of the tool, for programs.
 pub fn ask(file: &str, tool: &str, argument: &str) -> Result<String, String> {
     ask::TOOL.ask(&mut lines::Store::new(file), tool, argument)

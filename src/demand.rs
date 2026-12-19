@@ -14,7 +14,8 @@ pub struct Demand {
     needs: Array<Need>,
     /// What the needs have and want, each need's after those of the one before it.
     things: Array<u32>,
-    lacks: Array<Lack>,
+    /// What the plans buy and what the needs lack, as chains.
+    links: Array<Link>,
     /// The products that were added, retracted or judged since the last time.
     changed: Array<u32>,
 }
@@ -28,6 +29,8 @@ struct Need {
     wants: u32,
     /// What came out: the last of the things that it lacks, or one of these numbers.
     outcome: u32,
+    /// The last of the products in its plan, if there is one.
+    buys: u32,
 }
 
 const UNKNOWN: u32 = u32::MAX;
@@ -36,29 +39,30 @@ const TOO_DEAR: u32 = u32::MAX - 2;
 
 #[derive(Clone, Copy, Pod, Zeroable)]
 #[repr(C)]
-struct Lack {
-    thing: u32,
-    /// Another one that the same need lacks, or [`SOLVED`].
+struct Link {
+    /// A thing, or a product.
+    number: u32,
+    /// Another one of the same chain, or [`SOLVED`], its end.
     next: u32,
 }
 
-#[derive(Clone)]
 pub enum Outcome {
-    Solved,
-    TooDear,
+    /// With the products to buy.
+    Solved(Vec<u32>),
+    TooDear(Vec<u32>),
     Lacks(Vec<u32>),
 }
 
 impl Demand {
     pub fn parts(&mut self) -> Vec<&mut dyn Part> {
-        vec![&mut self.needs, &mut self.things, &mut self.lacks, &mut self.changed]
+        vec![&mut self.needs, &mut self.things, &mut self.links, &mut self.changed]
     }
 
     pub fn add(&mut self, number: u32, has: &[u32], wants: &[u32]) {
         let at = self.things.len() as u32;
         self.things.extend(has);
         self.things.extend(wants);
-        self.needs.push(Need { number, has: at, wants: at + has.len() as u32, outcome: UNKNOWN });
+        self.needs.push(Need { number, has: at, wants: at + has.len() as u32, outcome: UNKNOWN, buys: SOLVED });
     }
 
     pub fn change(&mut self, product: u32) {
@@ -89,11 +93,6 @@ impl Demand {
         if need + 1 < self.needs.len() { self.needs[need + 1].has } else { self.things.len() as u32 }
     }
 
-    /// The needs that this can concern.
-    pub fn concerned(&self, reach: &Reach) -> Vec<usize> {
-        (0..self.needs.len()).filter(|need| self.concerns(*need, reach)).collect()
-    }
-
     /// The needs whose outcome isn't known, or may be another since the last time.
     pub fn open(&self, reach: Option<&Reach>) -> Vec<usize> {
         let is_open = |need: &usize| {
@@ -102,40 +101,58 @@ impl Demand {
         (0..self.needs.len()).filter(is_open).collect()
     }
 
+    fn chain(&mut self, numbers: Vec<u32>) -> u32 {
+        numbers.into_iter().rev().fold(SOLVED, |next, number| {
+            self.links.push(Link { number, next });
+            self.links.len() as u32 - 1
+        })
+    }
+
+    fn follow(&self, chain: u32) -> impl Iterator<Item = u32> {
+        let link = |at: u32| (at < TOO_DEAR).then(|| self.links[at as usize]);
+        std::iter::successors(link(chain), move |found| link(found.next)).map(|found| found.number)
+    }
+
+    fn keep(&mut self, need: usize, outcome: Outcome) {
+        let (outcome, buys) = match outcome {
+            Outcome::Solved(products) => (SOLVED, self.chain(products)),
+            Outcome::TooDear(products) => (TOO_DEAR, self.chain(products)),
+            Outcome::Lacks(things) => (self.chain(things), SOLVED),
+        };
+        (self.needs[need].outcome, self.needs[need].buys) = (outcome, buys);
+    }
+
     /// Keeps what came out for all that were open.
     pub fn settle(&mut self, outcomes: impl IntoIterator<Item = (usize, Outcome)>) {
-        for (need, outcome) in outcomes {
-            self.needs[need].outcome = match outcome {
-                Outcome::Solved => SOLVED,
-                Outcome::TooDear => TOO_DEAR,
-                Outcome::Lacks(things) => things.into_iter().rev().fold(SOLVED, |next, thing| {
-                    self.lacks.push(Lack { thing, next });
-                    self.lacks.len() as u32 - 1
-                }),
-            };
-        }
+        outcomes.into_iter().for_each(|(need, outcome)| self.keep(need, outcome));
         self.changed = Array::default();
         // What earlier outcomes left is dropped when it is most of the list.
-        if self.lacks.len() > 2 * self.needs.len() + self.things.len() {
-            let all: Vec<Outcome> = (0..self.needs.len()).map(|need| self.outcome(need)).collect();
-            self.lacks = Array::default();
-            self.settle(all.into_iter().enumerate());
+        let used = |need: usize| self.lacking(need).count() + self.buys(need).count();
+        if self.links.len() > 2 * (0..self.needs.len()).map(used).sum::<usize>() + self.needs.len() {
+            let known = (0..self.needs.len()).filter(|need| self.needs[*need].outcome != UNKNOWN);
+            let all: Vec<_> = known.map(|need| (need, self.outcome(need))).collect();
+            self.links = Array::default();
+            all.into_iter().for_each(|(need, outcome)| self.keep(need, outcome));
         }
     }
 
+    /// The products in the plan of a need.
+    pub fn buys(&self, need: usize) -> impl Iterator<Item = u32> {
+        self.follow(self.needs[need].buys)
+    }
+
     /// What came out the last time.
-    pub fn outcome(&self, need: usize) -> Outcome {
+    fn outcome(&self, need: usize) -> Outcome {
         match self.needs[need].outcome {
-            SOLVED | UNKNOWN => Outcome::Solved,
-            TOO_DEAR => Outcome::TooDear,
+            SOLVED | UNKNOWN => Outcome::Solved(self.buys(need).collect()),
+            TOO_DEAR => Outcome::TooDear(self.buys(need).collect()),
             _ => Outcome::Lacks(self.lacking(need).collect()),
         }
     }
 
     /// The things that a need lacks, without those that cost too much.
     pub fn lacking(&self, need: usize) -> impl Iterator<Item = u32> {
-        let lack = |at: u32| (at < TOO_DEAR).then(|| self.lacks[at as usize]);
-        std::iter::successors(lack(self.needs[need].outcome), move |found| lack(found.next)).map(|found| found.thing)
+        self.follow(self.needs[need].outcome)
     }
 
     pub fn is_too_dear(&self, need: usize) -> bool {

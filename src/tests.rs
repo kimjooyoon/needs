@@ -254,7 +254,7 @@ fn only_what_is_liked_is_bought() {
         let need = format!("need n by buyer has {} wants {}", dice.things(2).join(" "), dice.things(2).join(" "));
         let solve = |text: String| {
             let document = parse(&text).unwrap();
-            document.get("n", |need, _| document.plan(need)).unwrap()
+            document.get("n", |need, _| document.plan(need).map(|plan| (plan.steps, plan.cost))).unwrap()
         };
         let (all, some) = (solve(format!("{text}{need} liked={least}\n")), solve(format!("{liked}{need}\n")));
         assert_eq!(all, some, "{text}{need} liked={least}");
@@ -353,6 +353,7 @@ fn only_what_a_change_concerns_is_planned_again() {
                 assert_eq!(gaps(&document), gaps(&fresh), "round {round}\n{text}");
             }
         }
+        document.prepare("uses").unwrap();
         for product in &products {
             let users = needs.iter().filter(|need| {
                 let used = document
@@ -360,7 +361,7 @@ fn only_what_a_change_concerns_is_planned_again() {
                 used.unwrap()
             });
             assert_eq!(
-                document.uses(product).iter().collect::<Vec<_>>(),
+                document.uses(product, usize::MAX).1.iter().collect::<Vec<_>>(),
                 users.collect::<Vec<_>>(),
                 "{product}\n{text}"
             );

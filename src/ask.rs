@@ -134,8 +134,8 @@ fn gaps(document: &Document, _: &str) -> Result<Value, String> {
 
 fn uses(document: &Document, name: &str) -> Result<Value, String> {
     get(document, name, "product", |_| ())?;
-    let helped = document.uses(name);
-    Ok(json!({"product": name, "helps_count": helped.len(), "helps": helped[..helped.len().min(SHOWN)]}))
+    let (count, helped) = document.uses(name, SHOWN);
+    Ok(json!({"product": name, "helps_count": count, "helps": helped}))
 }
 
 fn rating(document: &Document, name: &str) -> Result<Value, String> {
