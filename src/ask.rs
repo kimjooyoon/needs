@@ -1,5 +1,4 @@
-//! The questions that people and agents can ask. The command line and the MCP
-//! server both come from this one table, and `lines` writes the answers down.
+//! The questions that people and agents can ask. `lines` writes the answers down.
 
 use lines::{Question, Tool, Value, json};
 
