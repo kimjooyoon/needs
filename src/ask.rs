@@ -16,55 +16,20 @@ pub const TOOL: Tool<Document> = Tool {
         r#"KIND NAME by WHO [from|about NAME..] [has|wants|takes|gives THING..] [cost=N] [cost<=N] [liked=N] [every=DAYS] [level=LEVEL] ["TEXT"], or retract NAME by WHO"#.into()
     },
     questions: &[
-        Question {
-            name: "solve",
-            argument: Some("need"),
-            help: "the products that meet a need, in order, with their cost",
-            answer: solve,
-        },
-        Question {
-            name: "order",
-            argument: Some("need"),
-            help: "the same products, as offers to their makers: statements to `add` to a document of `deals`",
-            answer: order,
-        },
-        Question {
-            name: "gaps",
-            argument: None,
-            help: "what no product can make, by how many people wait for it",
-            answer: gaps,
-        },
-        Question {
-            name: "diff",
-            argument: Some("statements"),
-            help: "what these statements would change for the needs; nothing is added",
-            answer: diff,
-        },
-        Question {
-            name: "uses",
-            argument: Some("product"),
-            help: "the needs whose plan has this product",
-            answer: uses,
-        },
-        Question {
-            name: "rating",
-            argument: Some("product"),
-            help: "who speaks for a product, and who against it",
-            answer: rating,
-        },
-        Question {
-            name: "why",
-            argument: Some("name"),
-            help: "a statement, what it comes from, and what is said about it",
-            answer: why,
-        },
-        Question {
-            name: "find",
-            argument: Some("words"),
-            help: "the statements that hold all of these words",
-            answer: find,
-        },
-        Question { name: "count", argument: None, help: "how many statements there are of each kind", answer: count },
+        Question::new("solve", "need", "the products that meet a need, in order, with their cost", solve),
+        Question::new(
+            "order",
+            "need",
+            "the same products, as offers to their makers: statements to `add` to a document of `deals`",
+            order,
+        ),
+        Question::new("gaps", "", "what no product can make, by how many people wait for it", gaps),
+        Question::new("diff", "statements", "what these statements would change for the needs; nothing is added", diff),
+        Question::new("uses", "product", "the needs whose plan has this product", uses),
+        Question::new("rating", "product", "who speaks for a product, and who against it", rating),
+        Question::new("why", "name", "a statement, what it comes from, and what is said about it", why),
+        Question::new("find", "words", "the statements that hold all of these words", find),
+        Question::new("count", "", "how many statements there are of each kind", count),
     ],
 };
 
