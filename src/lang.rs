@@ -377,6 +377,8 @@ impl Document {
 }
 
 impl lines::Document for Document {
+    const SOURCE: &'static str = env!("SOURCE");
+
     fn new(text: Text) -> Self {
         Document {
             text,
