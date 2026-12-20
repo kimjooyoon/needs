@@ -12,6 +12,9 @@ use crate::market::Reach;
 pub struct Demand {
     /// In the order of the text.
     needs: Array<Need>,
+    // Block-local offsets keep reverse lookup at two bytes per need plus the bucket heads.
+    heads: Array<u16>,
+    previous: Array<u16>,
     /// What the needs have and want, each need's after those of the one before it.
     things: Array<u32>,
     /// What the plans buy and what the needs lack, as chains.
@@ -59,6 +62,8 @@ struct Need {
     horizon: u32,
 }
 
+const BLOCK: usize = 4096;
+const BUCKETS: usize = 256;
 const END: u32 = u32::MAX;
 const UNKNOWN: u32 = 0;
 const SOLVED: u32 = 1;
@@ -98,6 +103,8 @@ impl Demand {
     pub fn parts(&mut self) -> Vec<&mut dyn Part> {
         vec![
             &mut self.needs,
+            &mut self.heads,
+            &mut self.previous,
             &mut self.things,
             &mut self.links,
             &mut self.changed,
@@ -123,8 +130,16 @@ impl Demand {
             self.wanted[index] = [self.requests.len() as u32, count + 1];
             self.requests.push(Link { number: need, next });
         }
+        let by = hash(by);
+        let offset = self.needs.len() % BLOCK;
+        if offset == 0 {
+            self.heads.extend(&[u16::MAX; BUCKETS]);
+        }
+        let bucket = self.heads.len() - BUCKETS + by as usize % BUCKETS;
+        self.previous.push(self.heads[bucket]);
+        self.heads[bucket] = offset as u16;
         self.needs.push(Need {
-            by: hash(by),
+            by,
             number,
             has: at,
             wants: at + has.len() as u32,
@@ -137,7 +152,20 @@ impl Demand {
     /// The needs of somebody, the last one first, and maybe a few of others.
     pub fn of(&self, who: &str) -> impl Iterator<Item = usize> {
         let by = hash(who);
-        (0..self.needs.len()).rev().filter(move |need| self.needs[*need].by == by)
+        let bucket = by as usize % BUCKETS;
+        (0..self.heads.len() / BUCKETS).rev().flat_map(move |block| {
+            let mut offset = self.heads[block * BUCKETS + bucket];
+            std::iter::from_fn(move || {
+                while offset != u16::MAX {
+                    let at = block * BLOCK + usize::from(offset);
+                    offset = self.previous[at];
+                    if self.needs[at].by == by {
+                        return Some(at);
+                    }
+                }
+                None
+            })
+        })
     }
 
     /// Whether the products to buy are known, and not too dear.
@@ -357,4 +385,25 @@ fn candidates_keep_document_order_across_partial_settlements() {
         assert!(d.buys(512).eq([0]));
     }
     assert!(d.links.len() < 4 * 511 * 3);
+}
+
+#[test]
+fn owner_buckets_match_reverse_scans_across_block_edges() {
+    let mut demand = Demand::default();
+    assert_eq!(demand.of("ann").next(), None);
+    let other = (0..)
+        .map(|i| format!("other{i}"))
+        .find(|s| hash(s) != hash("ann") && hash(s) as usize % BUCKETS == hash("ann") as usize % BUCKETS)
+        .unwrap();
+    let mut expected = Vec::new();
+    for i in 0..=2 * BLOCK {
+        let who = if i % BLOCK < 2 || i % BLOCK == BLOCK - 1 { "ann" } else { &other };
+        demand.add(i as u32, who, &[], &[]);
+        if who == "ann" {
+            expected.push(i);
+            assert!(demand.of("ann").eq(expected.iter().copied().rev()));
+        }
+    }
+    assert_eq!(demand.of(&other).count(), demand.len() - expected.len());
+    assert_eq!(demand.of("missing").next(), None);
 }
