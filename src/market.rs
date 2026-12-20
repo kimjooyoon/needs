@@ -603,6 +603,11 @@ impl Market {
         Some(best)
     }
 
+    fn only_output(&self, p: u32) -> Option<u32> {
+        let gives = self.gives(p);
+        (gives.len() == 1).then(|| self.links[gives.start].thing)
+    }
+
     /// Finds the cheapest way to each of `goals`, for someone who has these things.
     fn reach(
         &self,
@@ -614,36 +619,82 @@ impl Market {
         let mut best = Best::new();
         // For each product, how many of the things that it takes were found, and what they cost.
         let mut found: HashMap<u32, (usize, u64)> = HashMap::new();
-        let mut queue: BinaryHeap<_> = has.map(|thing| Reverse((0, thing, None))).collect();
+        let mut queue: BinaryHeap<_> = has.map(|thing| Reverse((0, thing, None, NONE))).collect();
         let offer = |queue: &mut BinaryHeap<_>, product: u32, paid: u64| {
             let cost = paid.saturating_add(charge(product));
             let gives = self.links.slice(self.gives(product));
-            queue.extend(gives.iter().map(|link| Reverse((cost, link.thing, Some(product)))));
+            queue.extend(gives.iter().map(|link| Reverse((cost, link.thing, Some(product), NONE))));
         };
         let useful = self.behind(goals);
         let is_useful = |product: &u32| useful.as_ref().is_none_or(|useful| useful.contains(product));
-        let sources: Vec<u32> = match &useful {
-            Some(useful) => useful.iter().copied().filter(|product| self.takes(*product).is_empty()).collect(),
-            None => (0..self.sources.len()).map(|at| self.sources[at]).collect(),
-        };
-        sources.into_iter().for_each(|source| offer(&mut queue, source, 0));
+        if let Some(useful) = &useful {
+            for &source in useful {
+                if self.takes(source).is_empty() {
+                    offer(&mut queue, source, 0);
+                }
+            }
+        } else {
+            for at in 0..self.sources.len() {
+                offer(&mut queue, self.sources[at], 0);
+            }
+        }
         let mut open: HashSet<u32> = goals.iter().copied().collect();
         while !open.is_empty()
-            && let Some(Reverse((cost, thing, giver))) = queue.pop()
+            && let Some(Reverse((cost, thing, giver, retry))) = queue.pop()
         {
             // (this reads what a product says, so only the cheapest ones are asked)
-            if best.contains_key(&thing) || giver.is_some_and(|product| !fits(product)) {
+            if best.contains_key(&thing) {
+                continue;
+            }
+            if let Some(rejected) = giver
+                && !fits(rejected)
+            {
+                // Restore the rest exactly once, in competition with all other paths.
+                if retry != NONE {
+                    for p in self.takers(retry).filter(is_useful) {
+                        if p != rejected && self.takes(p).len() == 1 && self.only_output(p) == Some(thing) {
+                            offer(&mut queue, p, best[&retry].0);
+                        }
+                    }
+                }
                 continue;
             }
             best.insert(thing, (cost, giver));
             open.remove(&thing);
+            if open.is_empty() {
+                break;
+            }
+            // Alternatives using only this input for the same single output
+            // compete for one queue slot. Keep other outputs independent.
+            let mut target = NONE;
+            let mut leader = (u64::MAX, NONE);
+            let mut retry = NONE;
             for taker in self.takers(thing).filter(is_useful) {
+                // A single input is ready now and needs no partial state.
+                let arity = self.takes(taker).len();
+                if arity == 1 {
+                    if let Some(output) = self.only_output(taker)
+                        && (target == NONE || target == output)
+                    {
+                        if target != NONE {
+                            retry = thing;
+                        }
+                        target = output;
+                        leader = leader.min((cost.saturating_add(charge(taker)), taker));
+                    } else {
+                        offer(&mut queue, taker, cost);
+                    }
+                    continue;
+                }
                 let (count, paid) = found.entry(taker).or_default();
                 *count += 1;
                 *paid = paid.saturating_add(cost);
-                if *count == self.takes(taker).len() {
+                if *count == arity {
                     offer(&mut queue, taker, *paid);
                 }
+            }
+            if target != NONE {
+                queue.push(Reverse((leader.0, target, Some(leader.1), retry)));
             }
         }
         best
@@ -655,14 +706,18 @@ impl Market {
         let (mut products, mut things) = (HashSet::new(), HashSet::new());
         let mut left = goals.to_vec();
         while let Some(thing) = left.pop() {
-            if products.len() > self.sources.len() {
-                return None;
+            if !things.insert(thing) {
+                continue;
             }
-            if things.insert(thing) {
-                let new = self.linked(self.ends[thing as usize].given).filter(|product| products.insert(*product));
-                new.for_each(|product| {
-                    left.extend(self.links.slice(self.takes(product)).iter().map(|link| link.thing))
-                });
+            for product in self.linked(self.ends[thing as usize].given) {
+                if products.insert(product) {
+                    left.extend(self.links.slice(self.takes(product)).iter().map(|link| link.thing));
+                    // Stop inside high fan-out lists, as soon as the next
+                    // traversal step would fall back to the source scan.
+                    if !left.is_empty() && products.len() > self.sources.len() {
+                        return None;
+                    }
+                }
             }
         }
         Some(products)

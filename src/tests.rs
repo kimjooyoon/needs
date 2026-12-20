@@ -810,3 +810,48 @@ fn ownership_uses_exact_names_across_blocks_and_skips_retracted_listings() {
         }
     }
 }
+
+#[test]
+fn sibling_offers_reenter_in_price_order_after_rejection() {
+    let mut text = String::from(
+        "product source by s gives x cost=2\nproduct direct by d gives y cost=5\nproduct back by b takes y gives x cost=1\nproduct side by z takes x gives z w cost=2\n",
+    );
+    for i in 0..256 {
+        text.push_str(&format!("product p{i} by m takes x gives y cost={}\n", 1 + i % 4));
+    }
+    text.push_str("need n by ann wants y z\n");
+    let doc = parse(&text).unwrap();
+    let choose = |allow: &str| {
+        let seen = std::cell::RefCell::new(Vec::new());
+        let plan = doc
+            .get("n", |n, _| {
+                doc.plan_with(
+                    n,
+                    &Known::default(),
+                    |p| {
+                        seen.borrow_mut().push(p.name.to_owned());
+                        !p.name.starts_with('p') || p.name == allow
+                    },
+                    |_, _| None,
+                )
+                .unwrap()
+            })
+            .unwrap();
+        (plan, seen.into_inner())
+    };
+    let (second, seen) = choose("p4");
+    assert_eq!(second.steps, ["source", "side", "p4"]);
+    assert_eq!(seen, ["source", "p0", "p4", "side"]);
+    let (direct, seen) = choose("p3");
+    assert_eq!(direct.steps, ["source", "side", "direct"]);
+    assert_eq!(seen.last().unwrap(), "direct");
+    assert!(!seen.iter().any(|name| name == "p2" || name == "p3"));
+}
+
+#[test]
+fn single_input_alternatives_do_not_hide_multi_input_steps_or_cycles() {
+    let doc=parse("product first by sam gives x cost=1\nproduct slow by bob takes x gives y cost=4\nproduct fast by eve takes x gives y cost=1\nproduct end by cy takes x y gives z cost=1\nproduct cycle by jay takes z gives x\nretract fast by eve\nneed n by ann wants z\n").unwrap();
+    let plan = doc.get("n", |need, _| doc.plan(need).unwrap()).unwrap();
+    assert_eq!(plan.steps, ["first", "slow", "end"]);
+    assert_eq!(plan.cost, 6);
+}
