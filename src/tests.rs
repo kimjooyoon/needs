@@ -923,3 +923,56 @@ fn bundles_drop_unused_branches_but_cannot_supply_their_own_inputs() {
         }
     }
 }
+
+#[test]
+fn spare_outputs_keep_the_first_seller_check_and_all_dependencies() {
+    let extras = (0..1024).map(|i| format!("s{i}")).collect::<Vec<_>>().join(" ");
+    let data = format!(
+        "product wide by a gives {extras} part shared cost=2\nproduct other by b gives shared cost=1\nproduct last by c takes part shared gives end cost=2\nneed n by ann wants end s999\nneed held by ann has s0 wants end s999\n"
+    );
+    let doc = parse(&data).unwrap();
+    for name in ["n", "held"] {
+        let checked = std::cell::RefCell::new(Vec::new());
+        let plan = doc
+            .get(name, |n, _| {
+                doc.plan_with(
+                    n,
+                    &Known::default(),
+                    |p| {
+                        checked.borrow_mut().push(p.name.to_string());
+                        true
+                    },
+                    |_, _| None,
+                )
+                .unwrap()
+            })
+            .unwrap();
+        assert_eq!(checked.into_inner(), ["other", "wide", "last"]);
+        assert_eq!(plan.steps, ["wide", "last"]);
+        assert_eq!(plan.cost, 4);
+    }
+}
+
+#[test]
+fn surplus_output_before_a_tied_goal_still_checks_the_rejected_seller() {
+    let data =
+        "product wide by a gives extra spare third z cost=2\nproduct next by b gives z cost=2\nneed n by ann wants z\n";
+    let doc = parse(data).unwrap();
+    let checked = std::cell::RefCell::new(Vec::new());
+    let plan = doc
+        .get("n", |n, _| {
+            doc.plan_with(
+                n,
+                &Known::default(),
+                |p| {
+                    checked.borrow_mut().push(p.name.to_string());
+                    p.name != "wide"
+                },
+                |_, _| None,
+            )
+            .unwrap()
+        })
+        .unwrap();
+    assert_eq!(checked.into_inner(), ["wide", "next"]);
+    assert_eq!(plan.steps, ["next"]);
+}

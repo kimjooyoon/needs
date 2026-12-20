@@ -460,23 +460,35 @@ impl Market {
             }
             return;
         }
-        let mut first = HashMap::new();
+        // Only goals and inputs can become necessary. A bundle may
+        // produce many other things we never have to remember.
+        let mut required: HashMap<_, _> = goals.iter().map(|&g| (g, (NONE, true))).collect();
+        let inputs = |p| self.links.slice(self.takes(p)).iter().map(|link| link.thing);
         for &p in order.iter() {
-            for thing in outputs(p) {
-                first.entry(thing).or_insert(p);
+            for thing in inputs(p) {
+                required.entry(thing).or_insert((NONE, false));
             }
         }
-        let mut needed: HashSet<_> = goals.iter().copied().collect();
+        for &p in order.iter().rev() {
+            for thing in outputs(p) {
+                if let Some((first, _)) = required.get_mut(&thing) {
+                    *first = p;
+                }
+            }
+        }
         order.reverse();
         order.retain(|&p| {
-            // Defer to earlier producers only when they cover every required output.
-            if !outputs(p).any(|thing| needed.contains(&thing) && first[&thing] == p) {
+            if !outputs(p).any(|thing| required.get(&thing) == Some(&(p, true))) {
                 return false;
             }
             for thing in outputs(p) {
-                needed.remove(&thing);
+                if let Some((_, needed)) = required.get_mut(&thing) {
+                    *needed = false;
+                }
             }
-            needed.extend(self.links.slice(self.takes(p)).iter().map(|link| link.thing));
+            for thing in inputs(p) {
+                required.get_mut(&thing).unwrap().1 = true;
+            }
             true
         });
         order.reverse();
@@ -673,25 +685,50 @@ impl Market {
         // For each product, how many of the things that it takes were found, and what they cost.
         let mut found: HashMap<u32, (usize, u64)> = HashMap::new();
         let mut queue: BinaryHeap<_> = has.map(|thing| Reverse((0, thing, None, NONE))).collect();
-        let offer = |queue: &mut BinaryHeap<_>, product: u32, paid: u64| {
+        let mut open: HashSet<u32> = goals.iter().copied().collect();
+        let no_inventory = queue.is_empty();
+        let offer = |queue: &mut BinaryHeap<_>, product: u32, paid: u64, open: &HashSet<u32>| {
             let cost = paid.saturating_add(charge(product));
             let gives = self.links.slice(self.gives(product));
-            queue.extend(gives.iter().map(|link| Reverse((cost, link.thing, Some(product), NONE))));
+            let entry = |thing| Reverse((cost, thing, Some(product), NONE));
+            if !no_inventory || gives.len() <= open.len().max(2) {
+                queue.extend(gives.iter().map(|link| entry(link.thing)));
+                return;
+            }
+            // Private terminal outputs cannot unlock another step or
+            // compete with another seller. Keep their earliest event so
+            // the first seller check still occurs in the same order.
+            let mut earliest = NONE;
+            for link in gives {
+                let thing = link.thing;
+                let t = self.ends[thing as usize];
+                if t.taken == NONE
+                    && link.next == NONE
+                    && self.links[t.given as usize].product == product
+                    && !open.contains(&thing)
+                {
+                    earliest = earliest.min(thing);
+                } else {
+                    queue.push(entry(thing));
+                }
+            }
+            if earliest != NONE {
+                queue.push(entry(earliest));
+            }
         };
         let useful = self.behind(goals);
         let is_useful = |product: &u32| useful.as_ref().is_none_or(|useful| useful.contains(product));
         if let Some(useful) = &useful {
             for &source in useful {
                 if self.takes(source).is_empty() {
-                    offer(&mut queue, source, 0);
+                    offer(&mut queue, source, 0, &open);
                 }
             }
         } else {
             for at in 0..self.sources.len() {
-                offer(&mut queue, self.sources[at], 0);
+                offer(&mut queue, self.sources[at], 0, &open);
             }
         }
-        let mut open: HashSet<u32> = goals.iter().copied().collect();
         while !open.is_empty()
             && let Some(Reverse((cost, thing, giver, retry))) = queue.pop()
         {
@@ -758,7 +795,7 @@ impl Market {
                             second = second.min(pair);
                         }
                     } else {
-                        offer(&mut queue, taker, paid);
+                        offer(&mut queue, taker, paid, &open);
                     }
                     continue;
                 }
@@ -766,7 +803,7 @@ impl Market {
                 *count += 1;
                 *paid = paid.saturating_add(cost);
                 if *count == self.takes(taker).len() {
-                    offer(&mut queue, taker, *paid);
+                    offer(&mut queue, taker, *paid, &open);
                 }
             }
             if let Some((_, target)) = group {
