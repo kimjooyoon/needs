@@ -714,3 +714,22 @@ fn a_shared_input_and_a_direct_bundle_compete_with_the_same_filters() {
     assert_eq!(plan("core").steps, ["both"]);
     assert_eq!(plan("both").cost, 5);
 }
+
+#[test]
+fn price_floor_applies_to_each_purchase_before_ranking_and_budget_checks() {
+    let products = "product one by bob gives a cost=1\nproduct two by eve gives b cost=1\nproduct pair by cy gives a b cost=3\nproduct free by sam gives extra\nneed n by ann wants a b extra cost<=3\n";
+    let doc = parse(products).unwrap();
+    let plan = |floor, deny: &str| {
+        crate::offers_at_least(&doc, "n", &Held::default(), &Known::default(), |p| p.name != deny, |_, _| None, floor)
+    };
+    assert_eq!(plan(0, "").unwrap().len(), 4);
+    let lines = plan(2, "").unwrap();
+    assert_eq!(lines.len(), 3);
+    assert!(lines.iter().any(|l| l == "offer n.pair ann 3 cy"));
+    assert!(lines.iter().any(|l| l.contains("costs nothing") || l.contains("complaint n.free")));
+    assert!(plan(2, "pair").is_err());
+    let chain=parse("product a by bob gives x cost=1\nproduct b by cy takes x gives y cost=1\nproduct c by jay gives y cost=3\nneed n by ann wants y cost<=3\n").unwrap();
+    let result =
+        crate::offers_at_least(&chain, "n", &Held::default(), &Known::default(), |_| true, |_, _| None, 2).unwrap();
+    assert_eq!(result[1], "offer n.c ann 3 jay");
+}

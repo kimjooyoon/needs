@@ -367,6 +367,17 @@ impl Document {
         takes: impl Fn(&Statement) -> bool,
         praise: impl Fn(&Statement, i64) -> Option<i64>,
     ) -> Result<Plan, Vec<String>> {
+        self.plan_at_least(need, known, takes, praise, 0)
+    }
+
+    pub(crate) fn plan_at_least(
+        &self,
+        need: &Statement,
+        known: &Known,
+        takes: impl Fn(&Statement) -> bool,
+        praise: impl Fn(&Statement, i64) -> Option<i64>,
+        minimum: u32,
+    ) -> Result<Plan, Vec<String>> {
         let is_liked = |product, least| self.score(product, least, &praise) >= least;
         let takes = |product| {
             let look = || {
@@ -375,7 +386,19 @@ impl Document {
             };
             *known.borrow_mut().entry((product, need.liked)).or_insert_with(look)
         };
-        self.market.plan(&self.text, need, takes)
+        if minimum <= 1 {
+            return self.market.plan(&self.text, need, takes);
+        }
+        let price = |p| {
+            let listed = self.market.cost(p);
+            // Free and buyer-owned products do not create a paid offer.
+            if listed > 0 && listed < u64::from(minimum) && self.product(p, |s| s.by != need.by) == Some(true) {
+                u64::from(minimum)
+            } else {
+                listed
+            }
+        };
+        self.market.plan_priced(&self.text, need, takes, price)
     }
 
     /// What a line says, if it can be the next one.

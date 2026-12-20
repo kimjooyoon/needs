@@ -73,6 +73,20 @@ pub fn offers(
     can: impl Fn(&Statement) -> bool,
     praise: impl Fn(&Statement, i64) -> Option<i64>,
 ) -> Result<Vec<String>, String> {
+    offers_at_least(document, name, held, known, can, praise, 0)
+}
+
+/// Plan with a minimum price for each paid external offer. Free products
+/// keep their price. The budget includes any outstanding purchases.
+pub fn offers_at_least(
+    document: &Document,
+    name: &str,
+    held: &Held,
+    known: &Known,
+    can: impl Fn(&Statement) -> bool,
+    praise: impl Fn(&Statement, i64) -> Option<i64>,
+    minimum: u32,
+) -> Result<Vec<String>, String> {
     let (payer, budget, plan) = get(document, name, "need", |need| {
         let mut need = need.clone();
         need.has.extend(held.gives.iter().map(String::as_str));
@@ -86,10 +100,10 @@ pub fn offers(
             }
             s.cost.is_none_or(|cost| cost == 0) || s.by == need.by || can(s)
         };
-        let plan = document.plan_with(&need, known, takes, &praise).map_err(|lacking| {
+        let plan = document.plan_at_least(&need, known, takes, &praise, minimum).map_err(|lacking| {
             let anybody = Statement { liked: None, ..need.clone() };
             let mut scores = String::new();
-            let who = if let Ok(plan) = document.plan_with(&anybody, known, takes, &praise) {
+            let who = if let Ok(plan) = document.plan_at_least(&anybody, known, takes, &praise, minimum) {
                 let score = |(step, product): (&String, &u32)| {
                     format!("{step} has {}", document.score(*product, need.liked.unwrap_or(0) as i64, &praise))
                 };
@@ -124,7 +138,7 @@ pub fn offers(
                 let by = product.by;
                 format!("# add complaint {free} by {payer} about {step} # only if {by} doesn't give it for nothing, as they say")
             }
-            cost => format!("offer {name}.{step} {payer} {cost} {}", product.by),
+            cost => format!("offer {name}.{step} {payer} {} {}", cost.max(minimum.into()), product.by),
         })?);
     }
     Ok(lines)

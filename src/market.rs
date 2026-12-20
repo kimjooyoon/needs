@@ -323,12 +323,22 @@ impl Market {
     /// once, so the plan costs at most what the search added up, and may not be
     /// the cheapest of all.
     pub fn plan(&self, text: &Text, need: &Statement, takes: impl Fn(u32) -> bool) -> Result<Plan, Vec<String>> {
+        self.plan_priced(text, need, takes, |p| self.cost(p))
+    }
+
+    pub(crate) fn plan_priced(
+        &self,
+        text: &Text,
+        need: &Statement,
+        takes: impl Fn(u32) -> bool,
+        price: impl Fn(u32) -> u64,
+    ) -> Result<Plan, Vec<String>> {
         let Statement { has, wants, .. } = need;
         let wanted: Vec<&str> = wants.iter().filter(|thing| !has.contains(thing)).copied().collect();
         let made = |thing: &u32| self.ends[*thing as usize].given != NONE;
         let goals: Vec<Option<u32>> = wanted.iter().map(|thing| self.find(thing).filter(made)).collect();
         let known: Vec<u32> = goals.iter().flatten().copied().collect();
-        let best = self.reach(has.iter().filter_map(|thing| self.find(thing)), &known, |product| {
+        let best = self.reach(has.iter().filter_map(|thing| self.find(thing)), &known, &price, |product| {
             self.fits(product, need) && takes(product)
         });
         let lacking = wanted.iter().zip(&goals).filter(|(_, goal)| goal.is_none_or(|goal| !best.contains_key(&goal)));
@@ -338,15 +348,29 @@ impl Market {
         }
         let mut horizon = known.iter().map(|goal| best[goal].0).max().unwrap_or(0);
         let mut order = self.order(&best, &known);
-        let mut cost = order.iter().map(|at| u64::from(self.products[*at as usize].cost)).sum();
+        let mut cost = order.iter().copied().map(&price).sum();
         if known.len() > 1
             && let Some(budget) = need.budget.filter(|budget| cost > *budget)
         {
             // A newly added bundle can exceed the price of any one goal.
             horizon = horizon.max(budget);
-            if let Some((price, plan)) = self.shared_plan(need, &known, budget, takes) {
+            if let Some((price, plan)) = self.shared_plan(need, &known, budget, &takes, &price) {
                 cost = price;
                 order = plan;
+            } else if known.len() > 2 && known.iter().any(|g| best[g].0 == 0) {
+                // Independent free goals need not be covered by the paid bundle.
+                let (free, paid): (Vec<_>, Vec<_>) = known.iter().copied().partition(|g| best[g].0 == 0);
+                if paid.len() > 1
+                    && let Some((total, plan)) = self.shared_plan(need, &paid, budget, takes, price)
+                {
+                    cost = total;
+                    order = self.order(&best, &free);
+                    for p in plan {
+                        if !order.contains(&p) {
+                            order.push(p);
+                        }
+                    }
+                }
             }
         }
         let second = |line: String| line.split_whitespace().nth(1).map(str::to_string);
@@ -363,10 +387,11 @@ impl Market {
         goals: &[u32],
         budget: u64,
         takes: impl Fn(u32) -> bool,
+        charge: impl Fn(u32) -> u64,
     ) -> Option<(u64, Vec<u32>)> {
         let held: HashSet<_> = need.has.iter().filter_map(|thing| self.find(thing)).collect();
         let sellers = |thing: u32| self.linked(self.ends[thing as usize].given);
-        let usable = |p: u32| self.cost(p) <= budget && self.fits(p, need) && takes(p);
+        let usable = |p: u32| charge(p) <= budget && self.fits(p, need) && takes(p);
         let inputs =
             |p: u32| self.links.slice(self.takes(p)).iter().map(|link| link.thing).filter(|t| !held.contains(t));
         let mut groups = HashMap::<Option<u32>, HashMap<u32, (u64, u32)>>::new();
@@ -379,7 +404,7 @@ impl Market {
                 if required.next().is_some() {
                     continue;
                 }
-                let offer = (self.cost(product), product);
+                let offer = (charge(product), product);
                 // For two goals, distinct direct sellers cannot beat the
                 // separate minima. Only a bundle can save a payment.
                 if key.is_none() && goals.len() == 2 {
@@ -422,7 +447,7 @@ impl Market {
                 if let Some(input) = key {
                     let (_, source) = sellers(input)
                         .filter(|p| inputs(*p).next().is_none() && usable(*p))
-                        .map(|p| (self.cost(p), p))
+                        .map(|p| (charge(p), p))
                         .min()?;
                     plan.push(source);
                 }
@@ -430,12 +455,12 @@ impl Market {
                 steps.sort_unstable();
                 steps.dedup();
                 if let Some(&(price, single)) = bundles.get(&key)
-                    && price <= steps.iter().map(|&p| self.cost(p)).sum::<u64>()
+                    && price <= steps.iter().map(|&p| charge(p)).sum::<u64>()
                 {
                     steps = vec![single];
                 }
                 plan.extend(steps);
-                let cost = plan.iter().map(|&p| self.cost(p)).sum::<u64>();
+                let cost = plan.iter().map(|&p| charge(p)).sum::<u64>();
                 (cost <= budget).then_some((cost, plan))
             })
             .chain(direct.map(|(price, product)| (price, vec![product])))
@@ -443,13 +468,19 @@ impl Market {
     }
 
     /// Finds the cheapest way to each of `goals`, for someone who has these things.
-    fn reach(&self, has: impl Iterator<Item = u32>, goals: &[u32], fits: impl Fn(u32) -> bool) -> Best {
+    fn reach(
+        &self,
+        has: impl Iterator<Item = u32>,
+        goals: &[u32],
+        charge: impl Fn(u32) -> u64,
+        fits: impl Fn(u32) -> bool,
+    ) -> Best {
         let mut best = Best::new();
         // For each product, how many of the things that it takes were found, and what they cost.
         let mut found: HashMap<u32, (usize, u64)> = HashMap::new();
         let mut queue: BinaryHeap<_> = has.map(|thing| Reverse((0, thing, None))).collect();
         let offer = |queue: &mut BinaryHeap<_>, product: u32, paid: u64| {
-            let cost = paid.saturating_add(self.products[product as usize].cost.into());
+            let cost = paid.saturating_add(charge(product));
             let gives = self.links.slice(self.gives(product));
             queue.extend(gives.iter().map(|link| Reverse((cost, link.thing, Some(product)))));
         };
