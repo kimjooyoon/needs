@@ -389,16 +389,20 @@ impl Document {
         if minimum <= 1 {
             return self.market.plan(&self.text, need, takes);
         }
+        let uniform = !self.market.may_sell(need.by);
         let price = |p| {
             let listed = self.market.cost(p);
             // Free and buyer-owned products do not create a paid offer.
-            if listed > 0 && listed < u64::from(minimum) && self.product(p, |s| s.by != need.by) == Some(true) {
+            if listed > 0
+                && listed < u64::from(minimum)
+                && (uniform || self.product(p, |s| s.by != need.by) == Some(true))
+            {
                 u64::from(minimum)
             } else {
                 listed
             }
         };
-        self.market.plan_priced(&self.text, need, takes, price)
+        self.market.plan_priced(&self.text, need, takes, price, uniform)
     }
 
     /// What a line says, if it can be the next one.

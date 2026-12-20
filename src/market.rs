@@ -47,6 +47,8 @@ pub struct Market {
     ends: Array<Thing>,
     /// The products that take nothing.
     sources: Array<u32>,
+    /// A missing bit rules out buyer ownership. Collisions only cause a full check.
+    sellers: lines::Whole<u64>,
     /// The last thing that somebody said of a product, under `PRODUCT WHO`: where, and whether it was for it.
     said: Map<(u32, bool)>,
 }
@@ -59,6 +61,10 @@ struct Thing {
     /// The last links by which a product takes it and gives it, or [`NONE`].
     taken: u32,
     given: u32,
+    /// Earliest cheapest listing when every seller is direct. Retractions can leave a stale candidate.
+    first: u32,
+    /// At this price an earlier listing can tie or a bundle can queue another output.
+    bound: u32,
 }
 
 #[derive(Clone, Copy, Pod, Zeroable)]
@@ -176,6 +182,7 @@ impl Market {
     pub fn parts(&mut self) -> Vec<&mut dyn Part> {
         let mut parts: Vec<&mut dyn Part> =
             vec![&mut self.products, &mut self.links, &mut self.names, &mut self.ends, &mut self.sources];
+        parts.push(&mut self.sellers);
         parts.extend(self.things.parts().into_iter().chain(self.said.parts()));
         parts
     }
@@ -189,8 +196,35 @@ impl Market {
             self.sources.push(number);
         }
         let (line, cost) = (at as u32, product.cost.unwrap_or(0) as u32);
+        *self.sellers |= Self::seller_bit(product.by);
+        for link in self.links.slice(gives as usize..self.links.len()) {
+            let thing = &mut self.ends[link.thing as usize];
+            if link.next == NONE {
+                thing.first = number;
+            } else if thing.first != NONE {
+                let previous = self.products[thing.first as usize].cost;
+                if cost < previous {
+                    thing.bound = thing.bound.min(previous);
+                    thing.first = number;
+                }
+            }
+            if takes != gives {
+                thing.first = NONE;
+            }
+            if product.gives.len() > 1 {
+                thing.bound = thing.bound.min(cost);
+            }
+        }
         self.products.push(Product { line, cost, takes, gives, people: [0; 2] });
         number
+    }
+
+    fn seller_bit(who: &str) -> u64 {
+        1 << (crate::demand::hash(who) % 64)
+    }
+
+    pub(crate) fn may_sell(&self, who: &str) -> bool {
+        *self.sellers & Self::seller_bit(who) != 0
     }
 
     /// Links a product to all that it takes, or gives. `last` is where a thing has its last link of that kind. Returns
@@ -257,7 +291,13 @@ impl Market {
     pub fn number(&mut self, name: &str) -> u32 {
         self.find(name).unwrap_or_else(|| {
             self.names.extend(name.as_bytes());
-            self.ends.push(Thing { end: self.names.len() as u32, taken: NONE, given: NONE });
+            self.ends.push(Thing {
+                end: self.names.len() as u32,
+                taken: NONE,
+                given: NONE,
+                first: NONE,
+                bound: RETRACTED,
+            });
             self.things.push(name)
         })
     }
@@ -323,7 +363,7 @@ impl Market {
     /// once, so the plan costs at most what the search added up, and may not be
     /// the cheapest of all.
     pub fn plan(&self, text: &Text, need: &Statement, takes: impl Fn(u32) -> bool) -> Result<Plan, Vec<String>> {
-        self.plan_priced(text, need, takes, |p| self.cost(p))
+        self.plan_priced(text, need, takes, |p| self.cost(p), true)
     }
 
     pub(crate) fn plan_priced(
@@ -332,15 +372,17 @@ impl Market {
         need: &Statement,
         takes: impl Fn(u32) -> bool,
         price: impl Fn(u32) -> u64,
+        uniform: bool,
     ) -> Result<Plan, Vec<String>> {
         let Statement { has, wants, .. } = need;
         let wanted: Vec<&str> = wants.iter().filter(|thing| !has.contains(thing)).copied().collect();
         let made = |thing: &u32| self.ends[*thing as usize].given != NONE;
         let goals: Vec<Option<u32>> = wanted.iter().map(|thing| self.find(thing).filter(made)).collect();
         let known: Vec<u32> = goals.iter().flatten().copied().collect();
-        let best = self.reach(has.iter().filter_map(|thing| self.find(thing)), &known, &price, |product| {
-            self.fits(product, need) && takes(product)
-        });
+        let fits = |product| self.fits(product, need) && takes(product);
+        let best = self
+            .direct(&known, &price, &fits, uniform)
+            .unwrap_or_else(|| self.reach(has.iter().filter_map(|thing| self.find(thing)), &known, &price, fits));
         let lacking = wanted.iter().zip(&goals).filter(|(_, goal)| goal.is_none_or(|goal| !best.contains_key(&goal)));
         let lacking: Vec<String> = lacking.map(|(thing, _)| thing.to_string()).collect();
         if !lacking.is_empty() {
@@ -392,6 +434,25 @@ impl Market {
         let held: HashSet<_> = need.has.iter().filter_map(|thing| self.find(thing)).collect();
         let sellers = |thing: u32| self.linked(self.ends[thing as usize].given);
         let usable = |p: u32| charge(p) <= budget && self.fits(p, need) && takes(p);
+        // Both lists contain direct products only. Intersect in reverse
+        // insertion order and stop as soon as either list is exhausted.
+        if let [a, b] = goals
+            && [a, b].iter().all(|&&g| self.ends[g as usize].first != NONE)
+        {
+            let mut right = sellers(*b).peekable();
+            let mut best = None;
+            for p in sellers(*a) {
+                while right.next_if(|q| *q > p).is_some() {}
+                let Some(&q) = right.peek() else { break };
+                if p == q && usable(p) {
+                    let pair = (charge(p), p);
+                    if best.is_none_or(|old| pair < old) {
+                        best = Some(pair);
+                    }
+                }
+            }
+            return best.map(|(cost, p)| (cost, vec![p]));
+        }
         let inputs =
             |p: u32| self.links.slice(self.takes(p)).iter().map(|link| link.thing).filter(|t| !held.contains(t));
         let mut groups = HashMap::<Option<u32>, HashMap<u32, (u64, u32)>>::new();
@@ -465,6 +526,48 @@ impl Market {
             })
             .chain(direct.map(|(price, product)| (price, vec![product])))
             .min()
+    }
+
+    // A floor may bring a cheaper listing level with an earlier one. When
+    // another output could reach the queue first, keep the normal traversal
+    // so seller checks and diagnostics occur in their original order.
+    fn direct(
+        &self,
+        goals: &[u32],
+        charge: &impl Fn(u32) -> u64,
+        fits: &impl Fn(u32) -> bool,
+        uniform: bool,
+    ) -> Option<Best> {
+        if goals.is_empty() || goals.len() > 2 {
+            return None;
+        }
+        let mut first = [(0, 0, 0); 2];
+        let mut bound = u64::MAX;
+        for (row, &goal) in first.iter_mut().zip(goals) {
+            let t = self.ends[goal as usize];
+            if t.first == NONE {
+                return None;
+            }
+            let cost = charge(t.first);
+            if cost == u64::MAX || (!uniform && cost != self.cost(t.first)) {
+                return None;
+            }
+            bound = bound.min(u64::from(t.bound));
+            *row = (cost, goal, t.first);
+        }
+        let chosen = &mut first[..goals.len()];
+        chosen.sort_unstable();
+        if chosen.last()?.0 >= bound {
+            return None;
+        }
+        let mut best = Best::new();
+        for &(cost, goal, p) in chosen.iter() {
+            if !fits(p) {
+                return None;
+            }
+            best.insert(goal, (cost, Some(p)));
+        }
+        Some(best)
     }
 
     /// Finds the cheapest way to each of `goals`, for someone who has these things.

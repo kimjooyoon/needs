@@ -733,3 +733,36 @@ fn price_floor_applies_to_each_purchase_before_ranking_and_budget_checks() {
         crate::offers_at_least(&chain, "n", &Held::default(), &Known::default(), |_| true, |_, _| None, 2).unwrap();
     assert_eq!(result[1], "offer n.c ann 3 jay");
 }
+
+#[test]
+fn direct_prices_keep_earlier_ties_and_recheck_owners_and_withdrawals() {
+    let choose = |more: &str, floor, deny: &str| {
+        let data = format!(
+            "product early by bob gives x cost=2\nproduct late by cy gives x cost=1\n{more}need n by ann wants x\n"
+        );
+        let doc = parse(&data).unwrap();
+        doc.get("n", |n, _| {
+            doc.plan_at_least(n, &Known::default(), |s| s.name != deny, |_, _| None, floor).unwrap().steps
+        })
+        .unwrap()
+    };
+    assert_eq!(choose("", 0, ""), ["late"]);
+    assert_eq!(choose("", 2, ""), ["early"]);
+    assert_eq!(choose("", 0, "late"), ["early"]);
+    assert_eq!(choose("retract late by cy\n", 0, ""), ["early"]);
+    assert_eq!(choose("product own by ann gives x cost=1\n", 2, ""), ["own"]);
+    assert_eq!(choose("product root by sam gives y\nproduct step by dan takes y gives x\n", 2, ""), ["root", "step"]);
+}
+
+#[test]
+fn direct_bundle_intersection_preserves_filters_and_original_order() {
+    let doc=parse("product x by bob gives x cost=4\nproduct y by cy gives y cost=4\nproduct pair by sam gives x y cost=6\nproduct right by sam gives y cost=7\nproduct both by dan gives y x cost=6\nproduct left by dan gives x cost=7\nneed a by ann wants x y cost<=6\nneed b by ann wants y x cost<=6\n").unwrap();
+    for name in ["a", "b"] {
+        for deny in ["", "pair", "both"] {
+            let steps = doc
+                .get(name, |n, _| doc.plan_with(n, &Known::default(), |s| s.name != deny, |_, _| None).unwrap().steps)
+                .unwrap();
+            assert_eq!(steps, [if deny == "pair" { "both" } else { "pair" }]);
+        }
+    }
+}
