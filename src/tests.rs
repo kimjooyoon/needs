@@ -788,3 +788,25 @@ fn seller_floor_tracks_later_discounts_without_charging_for_own_work() {
     assert_eq!(discounted.cost, 2);
     assert_eq!(select(&format!("{own}retract own by ann\n"), 3).steps, ["first"]);
 }
+
+#[test]
+fn ownership_uses_exact_names_across_blocks_and_skips_retracted_listings() {
+    let tag = crate::demand::hash("ann") as u16;
+    let other = (0..1_000_000).map(|i| format!("s{i}")).find(|name| crate::demand::hash(name) as u16 == tag).unwrap();
+    let mut data = format!("product first by {other} gives x cost=1\n");
+    for i in 1..130 {
+        let seller = if [63, 64, 129].contains(&i) { "ann" } else { "bob" };
+        data.push_str(&format!("product p{i} by {seller} gives x cost=1\n"));
+    }
+    data.push_str("need n by ann wants x\n");
+    for expected in ["p63", "p64", "p129", "first"] {
+        let doc = parse(&data).unwrap();
+        let plan =
+            doc.get("n", |n, _| doc.plan_at_least(n, &Known::default(), |_| true, |_, _| None, 2).unwrap()).unwrap();
+        assert_eq!(plan.steps, [expected]);
+        assert_eq!(plan.cost, if expected == "first" { 2 } else { 1 });
+        if expected != "first" {
+            data.push_str(&format!("retract {expected} by ann\n"));
+        }
+    }
+}

@@ -389,20 +389,20 @@ impl Document {
         if minimum <= 1 {
             return self.market.plan(&self.text, need, takes);
         }
-        let uniform = !self.market.may_sell_below(need.by, minimum);
+        let buyer = crate::demand::hash(need.by) as u16;
         let price = |p| {
             let listed = self.market.cost(p);
             // Free and buyer-owned products do not create a paid offer.
             if listed > 0
                 && listed < u64::from(minimum)
-                && (uniform || self.product(p, |s| s.by != need.by) == Some(true))
+                && (!self.market.seller_matches(p, buyer) || self.product(p, |s| s.by != need.by) == Some(true))
             {
                 u64::from(minimum)
             } else {
                 listed
             }
         };
-        self.market.plan_priced(&self.text, need, takes, price, uniform)
+        self.market.plan_priced(&self.text, need, takes, price, Some(buyer))
     }
 
     /// What a line says, if it can be the next one.

@@ -47,10 +47,10 @@ pub struct Market {
     ends: Array<Thing>,
     /// The products that take nothing.
     sources: Array<u32>,
-    /// Lowest positive listing per seller fingerprint. Collisions and
-    /// retractions can only lower this bound, never suppress an ownership check.
-    sellers: Table,
-    lowest: Array<u32>,
+    /// Only matching tags need an exact name check. Each mask skips
+    /// a block of 64 products when none can belong to the buyer.
+    sellers: Array<[u16; 64]>,
+    masks: Array<u64>,
     /// The last thing that somebody said of a product, under `PRODUCT WHO`: where, and whether it was for it.
     said: Map<(u32, bool)>,
 }
@@ -184,8 +184,8 @@ impl Market {
     pub fn parts(&mut self) -> Vec<&mut dyn Part> {
         let mut parts: Vec<&mut dyn Part> =
             vec![&mut self.products, &mut self.links, &mut self.names, &mut self.ends, &mut self.sources];
-        parts.push(&mut self.lowest);
-        parts.extend(self.sellers.parts());
+        parts.push(&mut self.sellers);
+        parts.push(&mut self.masks);
         parts.extend(self.things.parts().into_iter().chain(self.said.parts()));
         parts
     }
@@ -199,15 +199,15 @@ impl Market {
             self.sources.push(number);
         }
         let (line, cost) = (at as u32, product.cost.unwrap_or(0) as u32);
+        let seller = crate::demand::hash(product.by) as u16;
+        let block = number as usize / 64;
+        if number.is_multiple_of(64) {
+            self.masks.push(0);
+            self.sellers.push([0; 64]);
+        }
+        self.sellers[block][number as usize % 64] = seller;
         if cost > 0 {
-            if let Some(i) = self.sellers.find(product.by, |_| true) {
-                if cost < self.lowest[i as usize] {
-                    self.lowest[i as usize] = cost;
-                }
-            } else {
-                self.sellers.push(product.by);
-                self.lowest.push(cost);
-            }
+            self.masks[block] |= 1u64 << (seller >> 10);
         }
         for link in self.links.slice(gives as usize..self.links.len()) {
             let thing = &mut self.ends[link.thing as usize];
@@ -231,8 +231,19 @@ impl Market {
         number
     }
 
-    pub(crate) fn may_sell_below(&self, who: &str, minimum: u32) -> bool {
-        self.sellers.find(who, |_| true).is_some_and(|i| self.lowest[i as usize] < minimum)
+    pub(crate) fn seller_matches(&self, p: u32, tag: u16) -> bool {
+        self.sellers[p as usize / 64][p as usize % 64] == tag
+    }
+
+    fn possible_owners(&self, tag: u16) -> impl Iterator<Item = u32> + '_ {
+        let bit = 1u64 << (tag >> 10);
+        (0..self.masks.len()).filter(move |&i| self.masks[i] & bit != 0).flat_map(move |i| {
+            let start = i * 64;
+            let tags = &self.sellers[i][..(self.products.len() - start).min(64)];
+            tags.iter()
+                .enumerate()
+                .filter_map(move |(offset, &stored)| (stored == tag).then_some((start + offset) as u32))
+        })
     }
 
     /// Links a product to all that it takes, or gives. `last` is where a thing has its last link of that kind. Returns
@@ -371,7 +382,7 @@ impl Market {
     /// once, so the plan costs at most what the search added up, and may not be
     /// the cheapest of all.
     pub fn plan(&self, text: &Text, need: &Statement, takes: impl Fn(u32) -> bool) -> Result<Plan, Vec<String>> {
-        self.plan_priced(text, need, takes, |p| self.cost(p), true)
+        self.plan_priced(text, need, takes, |p| self.cost(p), None)
     }
 
     pub(crate) fn plan_priced(
@@ -380,7 +391,7 @@ impl Market {
         need: &Statement,
         takes: impl Fn(u32) -> bool,
         price: impl Fn(u32) -> u64,
-        uniform: bool,
+        buyer: Option<u16>,
     ) -> Result<Plan, Vec<String>> {
         let Statement { has, wants, .. } = need;
         let wanted: Vec<&str> = wants.iter().filter(|thing| !has.contains(thing)).copied().collect();
@@ -389,7 +400,7 @@ impl Market {
         let known: Vec<u32> = goals.iter().flatten().copied().collect();
         let fits = |product| self.fits(product, need) && takes(product);
         let best = self
-            .direct(&known, &price, &fits, uniform)
+            .direct(&known, &price, &fits, buyer)
             .unwrap_or_else(|| self.reach(has.iter().filter_map(|thing| self.find(thing)), &known, &price, fits));
         let lacking = wanted.iter().zip(&goals).filter(|(_, goal)| goal.is_none_or(|goal| !best.contains_key(&goal)));
         let lacking: Vec<String> = lacking.map(|(thing, _)| thing.to_string()).collect();
@@ -544,7 +555,7 @@ impl Market {
         goals: &[u32],
         charge: &impl Fn(u32) -> u64,
         fits: &impl Fn(u32) -> bool,
-        uniform: bool,
+        buyer: Option<u16>,
     ) -> Option<Best> {
         if goals.is_empty() || goals.len() > 2 {
             return None;
@@ -557,17 +568,31 @@ impl Market {
                 return None;
             }
             let cost = charge(t.first);
-            if cost == u64::MAX || (!uniform && cost != self.cost(t.first)) {
+            if cost == u64::MAX {
                 return None;
             }
             bound = bound.min(u64::from(t.bound));
             *row = (cost, goal, t.first);
         }
         let chosen = &mut first[..goals.len()];
-        chosen.sort_unstable();
-        if chosen.last()?.0 >= bound {
+        if chosen.iter().any(|row| row.0 >= bound) {
             return None;
         }
+        // Only a buyer-owned product can undercut a raised minimum.
+        // Compare the actual charge and the original insertion order.
+        if let Some(tag) = buyer
+            && chosen.iter().any(|&(cost, _, p)| cost > self.cost(p))
+        {
+            for p in self.possible_owners(tag) {
+                let listed = self.cost(p);
+                for row in chosen.iter_mut() {
+                    if listed < row.0 && self.links.slice(self.gives(p)).iter().any(|link| link.thing == row.1) {
+                        *row = (*row).min((charge(p), row.1, p));
+                    }
+                }
+            }
+        }
+        chosen.sort_unstable();
         let mut best = Best::new();
         for &(cost, goal, p) in chosen.iter() {
             if !fits(p) {
