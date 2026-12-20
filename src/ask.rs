@@ -76,7 +76,15 @@ pub fn offers(
     let (payer, budget, plan) = get(document, name, "need", |need| {
         let mut need = need.clone();
         need.has.extend(held.gives.iter().map(String::as_str));
-        need.wants.extend(held.takes.iter().map(String::as_str));
+        if !held.takes.is_empty() {
+            // Several pending products may need the same input, including a
+            // goal the buyer already listed. Keep the first occurrence.
+            let mut seen = std::collections::HashSet::new();
+            need.wants.extend(held.takes.iter().map(String::as_str));
+            need.wants.retain(|thing| seen.insert(*thing));
+        }
+        let budget = need.budget;
+        need.budget = budget.map(|limit| limit.saturating_sub(held.cost));
         let takes = |s: &Statement| {
             // (`deals` takes what follows the last dot of an offer for the product)
             if s.name.contains('.') {
@@ -105,10 +113,10 @@ pub fn offers(
             let more = if lacking.len() > LACKING { " and more" } else { "" };
             format!("{who} makes {}{more}{scores}", lacking[..lacking.len().min(LACKING)].join(", "))
         })?;
-        Ok::<_, String>((need.by.to_string(), need.budget, plan))
+        Ok::<_, String>((need.by.to_string(), budget, plan))
     })??;
-    let cost = held.cost + plan.cost;
-    if let Some(budget) = budget.filter(|budget| cost > *budget) {
+    let cost = u128::from(held.cost) + u128::from(plan.cost);
+    if let Some(budget) = budget.filter(|budget| cost > u128::from(*budget)) {
         return Err(format!("this costs {cost}, and {payer} has {budget} for it"));
     }
     let mut lines = vec![format!("# {name} of {payer}: {} products, cost {}", plan.steps.len(), plan.cost)];

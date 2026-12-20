@@ -680,3 +680,36 @@ fn shared_plan_checks_filters_and_reopens_when_a_bundle_costs_more_than_one_goal
     assert_eq!(changes[0].met, [Some(6), None]);
     std::fs::remove_file(path).unwrap();
 }
+
+#[test]
+fn outstanding_orders_use_the_remaining_budget_and_unique_inputs() {
+    let products =
+        "product l by bob gives a cost=40\nproduct r by eve gives b cost=40\nproduct both by cy gives a b cost=60\n";
+    let quote = |budget: u64, cost: u64, inputs: &[&str]| {
+        let doc = parse(&format!("{products}need n by ann wants a b z cost<={budget}\n")).unwrap();
+        let held = Held { gives: vec!["z".into()], takes: inputs.iter().map(|s| s.to_string()).collect(), cost };
+        offers(&doc, "n", &held, &Known::default(), |_| true, |_, _| None)
+    };
+    for inputs in [&[][..], &["a"][..], &["a", "b", "a"][..]] {
+        for budget in [80, 99] {
+            let lines = quote(budget, 20, inputs).unwrap();
+            assert_eq!(&lines[1..], ["offer n.both ann 60 cy"]);
+        }
+        assert_eq!(quote(100, 20, inputs).unwrap().len(), 3);
+        assert!(quote(79, 20, inputs).unwrap_err().contains("ann has 79"));
+        assert!(quote(19, 20, inputs).is_err());
+    }
+    assert!(quote(80, u64::MAX, &[]).is_err());
+}
+
+#[test]
+fn a_shared_input_and_a_direct_bundle_compete_with_the_same_filters() {
+    let data = "product l by bob gives a cost=4\nproduct r by eve gives b cost=4\nproduct core by sam gives x cost=3\nproduct ax by dan takes x gives a cost=1\nproduct bx by jay takes x gives b cost=1\nproduct both by cy gives a b cost=6\nneed n by ann wants a b cost<=6\n";
+    let doc = parse(data).unwrap();
+    let plan = |blocked: &str| {
+        doc.get("n", |n, _| doc.plan_with(n, &Known::default(), |p| p.name != blocked, |_, _| None).unwrap()).unwrap()
+    };
+    assert_eq!(plan("").steps, ["core", "ax", "bx"]);
+    assert_eq!(plan("core").steps, ["both"]);
+    assert_eq!(plan("both").cost, 5);
+}

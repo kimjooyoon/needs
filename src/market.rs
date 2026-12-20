@@ -371,14 +371,30 @@ impl Market {
             |p: u32| self.links.slice(self.takes(p)).iter().map(|link| link.thing).filter(|t| !held.contains(t));
         let mut groups = HashMap::<Option<u32>, HashMap<u32, (u64, u32)>>::new();
         let mut bundles = HashMap::new();
+        let mut direct = None;
         for &goal in goals {
-            for product in sellers(goal).filter(|p| usable(*p)) {
+            for product in sellers(goal) {
                 let mut required = inputs(product);
                 let key = required.next();
                 if required.next().is_some() {
                     continue;
                 }
                 let offer = (self.cost(product), product);
+                // For two goals, distinct direct sellers cannot beat the
+                // separate minima. Only a bundle can save a payment.
+                if key.is_none() && goals.len() == 2 {
+                    if goal == goals[0]
+                        && self.links.slice(self.gives(product)).iter().any(|x| x.thing == goals[1])
+                        && usable(product)
+                        && direct.is_none_or(|old| offer < old)
+                    {
+                        direct = Some(offer);
+                    }
+                    continue;
+                }
+                if !usable(product) {
+                    continue;
+                }
                 let group = groups.entry(key).or_default();
                 let best = group.entry(goal).or_insert(offer);
                 *best = (*best).min(offer);
@@ -389,6 +405,9 @@ impl Market {
                         *best = (*best).min(offer);
                     }
                 }
+            }
+            if groups.is_empty() {
+                break;
             }
         }
         groups
@@ -417,6 +436,7 @@ impl Market {
                 let cost = plan.iter().map(|&p| self.cost(p)).sum::<u64>();
                 (cost <= budget).then_some((cost, plan))
             })
+            .chain(direct.map(|(price, product)| (price, vec![product])))
             .min()
     }
 
