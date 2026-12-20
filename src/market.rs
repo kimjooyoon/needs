@@ -422,7 +422,7 @@ impl Market {
                 // Independent free goals need not be covered by the paid bundle.
                 let (free, paid): (Vec<_>, Vec<_>) = known.iter().copied().partition(|g| best[g].0 == 0);
                 if paid.len() > 1
-                    && let Some((total, plan)) = self.shared_plan(need, &paid, budget, takes, price)
+                    && let Some((total, plan)) = self.shared_plan(need, &paid, budget, takes, &price)
                 {
                     cost = total;
                     order = self.order(&best, &free);
@@ -434,9 +434,52 @@ impl Market {
                 }
             }
         }
+        if order.len() > 1 && order.iter().any(|&p| self.gives(p).len() > 1) {
+            let before = order.len();
+            self.prune(&mut order, &known);
+            if order.len() != before {
+                // A withdrawn step can change the search even if the final
+                // plan no longer buys it. Recheck relevant changes in Demand.
+                horizon = u64::MAX;
+                cost = order.iter().copied().map(&price).sum();
+            }
+        }
         let second = |line: String| line.split_whitespace().nth(1).map(str::to_string);
         let name = |product: &u32| text.line(self.line(*product)).ok().and_then(second).unwrap_or_default();
         Ok(Plan { steps: order.iter().map(name).collect(), products: order, cost, horizon })
+    }
+
+    // A selected bundle can also supply another goal or prerequisite.
+    // Walk backwards so an input must still be made before its consumer.
+    fn prune(&self, order: &mut Vec<u32>, goals: &[u32]) {
+        let outputs = |p| self.links.slice(self.gives(p)).iter().map(|link| link.thing);
+        if order.len() == 2 && goals.len() == 2 && order.iter().all(|&p| self.takes(p).is_empty()) {
+            if let Some(&p) = order.iter().find(|&&p| goals.iter().all(|&g| outputs(p).any(|t| t == g))) {
+                order[0] = p;
+                order.truncate(1);
+            }
+            return;
+        }
+        let mut first = HashMap::new();
+        for &p in order.iter() {
+            for thing in outputs(p) {
+                first.entry(thing).or_insert(p);
+            }
+        }
+        let mut needed: HashSet<_> = goals.iter().copied().collect();
+        order.reverse();
+        order.retain(|&p| {
+            // Defer to earlier producers only when they cover every required output.
+            if !outputs(p).any(|thing| needed.contains(&thing) && first[&thing] == p) {
+                return false;
+            }
+            for thing in outputs(p) {
+                needed.remove(&thing);
+            }
+            needed.extend(self.links.slice(self.takes(p)).iter().map(|link| link.thing));
+            true
+        });
+        order.reverse();
     }
 
     // Consider a bundle or several offers sharing a single missing input.

@@ -889,3 +889,37 @@ fn pairs_with_shared_or_missing_inputs_do_not_unlock_each_other() {
     assert_eq!(plan.steps, ["both", "final"]);
     assert_eq!(plan.cost, 5);
 }
+
+#[test]
+fn selected_bundles_replace_redundant_steps_in_either_order() {
+    for goals in ["x y", "y x"] {
+        for budget in ["", " cost<=4", " cost<=2"] {
+            let data = format!(
+                "product single by bob gives y cost=2\nproduct pair by cy gives x y cost=2\nneed n by ann wants {goals}{budget}\n"
+            );
+            let doc = parse(&data).unwrap();
+            let plan = doc.get("n", |n, _| doc.plan(n).unwrap()).unwrap();
+            assert_eq!(plan.steps, ["pair"]);
+            assert_eq!(plan.cost, 2);
+        }
+    }
+}
+
+#[test]
+fn bundles_drop_unused_branches_but_cannot_supply_their_own_inputs() {
+    for goals in ["x y", "y x"] {
+        let data = format!(
+            "product root by bob gives seed cost=1\nproduct single by bob takes seed gives y cost=1\nproduct pair by cy gives x y cost=3\nneed n by ann wants {goals}\n"
+        );
+        for (input, steps, cost) in [
+            ("", vec!["pair"], 3),
+            ("takes y ", vec!["root", "single", "pair"], 5),
+            ("takes seed ", vec!["root", "pair"], 4),
+        ] {
+            let doc = parse(&data.replace("cy gives", &format!("cy {input}gives"))).unwrap();
+            let plan = doc.get("n", |n, _| doc.plan(n).unwrap()).unwrap();
+            assert_eq!(plan.steps, steps);
+            assert_eq!(plan.cost, cost);
+        }
+    }
+}

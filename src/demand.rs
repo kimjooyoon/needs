@@ -232,7 +232,8 @@ impl Demand {
                 && (judges.contains(&entry.by)
                     || (entry.kind() == LACKS && (cheapest.is_some() || !removed.is_empty()))
                     || cheapest.is_some_and(|cost| entry.horizon == u32::MAX || cost <= entry.horizon.into())
-                    || (!removed.is_empty() && self.buys(need).any(|product| removed.contains(&product))))
+                    || (!removed.is_empty()
+                        && (entry.horizon == u32::MAX || self.buys(need).any(|product| removed.contains(&product)))))
         };
         if let Some(mut candidates) = self.candidates(reach) {
             candidates.retain(is_open);
