@@ -55,6 +55,9 @@ pub struct Document {
     pub text: Text,
     /// Where each statement's line starts. A statement's number is its place here.
     starts: Array<u32>,
+    // Line offset and product number for large listings whose remaining
+    // fields are fully represented by their header, price and links.
+    wide: Array<[u32; 2]>,
     names: Table,
     /// For each statement, 1 if it is retracted.
     retracted: Array<u8>,
@@ -97,25 +100,53 @@ pub struct Missing {
 impl Document {
     /// The number of a statement.
     fn number(&self, name: &str) -> Option<u32> {
-        let has_name = |line: String| line.split_whitespace().nth(1).is_some_and(|word| word == name);
-        self.names.find(name, |number| self.text.line(self.starts[number as usize].into()).is_ok_and(has_name))
+        self.named(name).map(|(number, _)| number)
+    }
+
+    fn named(&self, name: &str) -> Option<(u32, String)> {
+        let mut found = None;
+        let number = self.names.find(name, |number| {
+            found = self
+                .text
+                .line(self.starts[number as usize].into())
+                .ok()
+                .filter(|line| line.split_whitespace().nth(1) == Some(name));
+            found.is_some()
+        })?;
+        Some((number, found?))
     }
 
     /// Shows a statement to `look`, if there is one with this name, with the position of its line.
     pub fn get<T>(&self, name: &str, look: impl FnOnce(&Statement, u64) -> T) -> Option<T> {
-        self.show(self.number(name)?, look)
+        let (number, line) = self.named(name)?;
+        self.show_line(number, &line, look)
     }
 
     fn show<T>(&self, number: u32, look: impl FnOnce(&Statement, u64) -> T) -> Option<T> {
-        let at = self.starts[number as usize].into();
-        self.read(at, |mut statement| {
-            statement.retracted = self.retracted[number as usize] != 0;
-            look(&statement, at)
-        })
+        let at = self.starts[number as usize];
+        self.show_line(number, &self.text.line(at.into()).ok()?, look)
     }
 
-    fn read<T>(&self, at: u64, look: impl FnOnce(Statement) -> T) -> Option<T> {
-        Some(look(parse_line(&self.text.line(at).ok()?).ok()??))
+    fn show_line<T>(&self, number: u32, line: &str, look: impl FnOnce(&Statement, u64) -> T) -> Option<T> {
+        let at = self.starts[number as usize];
+        let mut statement = self.indexed(at, line)?;
+        statement.retracted = self.retracted[number as usize] != 0;
+        Some(look(&statement, at.into()))
+    }
+
+    fn indexed<'a>(&'a self, at: u32, line: &'a str) -> Option<Statement<'a>> {
+        if !self.wide.is_empty() {
+            let i = self.wide.partition_point(|row| row[0] < at);
+            if i < self.wide.len() && self.wide[i][0] == at {
+                let mut words = line.split_whitespace();
+                let name = words.nth(1)?;
+                let by = words.nth(1)?;
+                if let Some(product) = self.market.listing(self.wide[i][1], name, by) {
+                    return Some(product);
+                }
+            }
+        }
+        parse_line(line).ok()?
     }
 
     /// Shows the last statements about this one to `look`, in order. Returns how many there are too.
@@ -283,7 +314,8 @@ impl Document {
     }
 
     fn product<T>(&self, product: u32, look: impl FnOnce(&Statement) -> T) -> Option<T> {
-        self.read(self.market.line(product), |statement| look(&statement))
+        let at = self.market.line(product);
+        Some(look(&self.indexed(at as u32, &self.text.line(at).ok()?)?))
     }
 
     /// For each thing in a line that nobody spoke of before: the things that others call by some of its words, or by
@@ -434,6 +466,7 @@ impl lines::Document for Document {
         Document {
             text,
             starts: Array::default(),
+            wide: Array::default(),
             names: Table::default(),
             retracted: Array::default(),
             last_about: Array::default(),
@@ -454,7 +487,7 @@ impl lines::Document for Document {
 
     fn parts(&mut self) -> Vec<&mut dyn Part> {
         let mut parts: Vec<&mut dyn Part> =
-            vec![&mut self.starts, &mut self.retracted, &mut self.last_about, &mut self.about];
+            vec![&mut self.starts, &mut self.wide, &mut self.retracted, &mut self.last_about, &mut self.about];
         parts.extend(self.names.parts());
         parts.extend(self.market.parts());
         parts.extend(self.demand.parts());
@@ -499,6 +532,19 @@ impl lines::Document for Document {
         self.judge(&statement, at as u32, false);
         if statement.kind == "product" {
             let product = self.market.add(at, &statement);
+            if statement.takes.len() + statement.gives.len() >= 64
+                && statement.cost.is_some()
+                && statement.from.is_empty()
+                && statement.about.is_empty()
+                && statement.wants.is_empty()
+                && statement.budget.is_none()
+                && statement.liked.is_none()
+                && statement.level == 0
+                && statement.text.is_empty()
+                && line.split_whitespace().skip(2).take(2).eq(["by", statement.by])
+            {
+                self.wide.push([at as u32, product]);
+            }
             self.demand.change(product, ADDED, statement.by);
         }
         let number = self.starts.len() as u32;
@@ -646,5 +692,32 @@ fn sparse_changes_match_fresh_plans() {
         for i in 0..doc.demand.len() {
             assert_eq!(doc.demand.known(i), fresh.demand.known(i), "{i} after {line}");
         }
+    }
+}
+
+#[test]
+fn wide_listings_match_full_parsing_including_fallbacks() {
+    use lines::Document as _;
+    let names = (0..64).map(|i| format!("재료{i}")).collect::<Vec<_>>();
+    let all = names.join(" ");
+    let data = format!(
+        "product base by worker gives one cost=1\nproduct small by worker gives {} cost=2\nproduct full by 공급자 takes 재료1 재료1 gives {all} 재료1 cost=0 # description\nproduct wide by bob takes {all} gives one two cost=3\nproduct note by bob gives {all} cost=3 \"description\"\nproduct later gives {all} by bob cost=4\nproduct free by bob gives {all}\nproduct meta by bob from base about wide gives {all} cost=4 liked=2 cost<=5\nproduct gone by bob gives {all} cost=8\nretract gone by bob\n",
+        names[..63].join(" ")
+    );
+    let mut doc = Document::new(Text::Memory(data.clone()));
+    Text::Memory(data.clone()).lines(0..u64::MAX, |at, line| doc.add(at, line).unwrap()).unwrap();
+    assert_eq!(doc.wide.len(), 3);
+    let mut start = 0;
+    for line in data.lines().take(9) {
+        let mut expected = parse_line(line).unwrap().unwrap();
+        expected.retracted = expected.name == "gone";
+        doc.get(expected.name, |s, at| {
+            assert_eq!(start, at);
+            assert_eq!(s, &expected);
+        })
+        .unwrap();
+        expected.retracted = false;
+        doc.product(doc.market.product(start), |s| assert_eq!(s, &expected)).unwrap();
+        start += line.len() as u64 + 1;
     }
 }

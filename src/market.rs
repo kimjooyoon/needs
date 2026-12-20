@@ -173,6 +173,30 @@ impl Market {
         self.names.slice(start..self.ends[thing as usize].end as usize)
     }
 
+    pub(crate) fn listing<'a>(&'a self, product: u32, name: &'a str, by: &'a str) -> Option<Statement<'a>> {
+        let cost = self.cost(product);
+        if cost == u64::MAX {
+            return None;
+        }
+        let words = |range| {
+            let links = self.links.slice(range);
+            let mut names = Vec::with_capacity(links.len());
+            for link in links {
+                names.push(std::str::from_utf8(self.letters(link.thing)).ok()?);
+            }
+            Some(names)
+        };
+        Some(Statement {
+            kind: "product",
+            name,
+            by,
+            cost: Some(cost),
+            takes: words(self.takes(product))?,
+            gives: words(self.gives(product))?,
+            ..Statement::default()
+        })
+    }
+
     pub fn name(&self, thing: u32) -> String {
         String::from_utf8_lossy(self.letters(thing)).into()
     }
