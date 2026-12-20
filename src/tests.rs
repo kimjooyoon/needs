@@ -766,3 +766,25 @@ fn direct_bundle_intersection_preserves_filters_and_original_order() {
         }
     }
 }
+
+#[test]
+fn seller_floor_tracks_later_discounts_without_charging_for_own_work() {
+    let mut text = String::from("product first by bob gives x cost=1\n");
+    for i in 0..512 {
+        text.push_str(&format!("product p{i} by m{i} gives x cost=1\n"));
+    }
+    text.push_str("product free by ann gives z\nproduct full by ann gives y cost=5\nneed n by ann wants x\n");
+    let select = |more: &str, minimum| {
+        let doc = parse(&format!("{text}{more}")).unwrap();
+        doc.get("n", |n, _| doc.plan_at_least(n, &Known::default(), |_| true, |_, _| None, minimum).unwrap()).unwrap()
+    };
+    let ordinary = select("", 5);
+    assert_eq!(ordinary.steps, ["first"]);
+    assert_eq!(ordinary.cost, 5);
+    let own = "product own by ann gives x cost=2\n";
+    assert_eq!(select(own, 2).steps, ["first"]);
+    let discounted = select(own, 3);
+    assert_eq!(discounted.steps, ["own"]);
+    assert_eq!(discounted.cost, 2);
+    assert_eq!(select(&format!("{own}retract own by ann\n"), 3).steps, ["first"]);
+}

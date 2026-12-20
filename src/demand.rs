@@ -90,7 +90,7 @@ pub enum Outcome {
 }
 
 /// FNV-1a.
-pub(crate) fn hash(who: &str) -> u32 {
+fn hash(who: &str) -> u32 {
     who.bytes().fold(0x811c_9dc5, |hash, byte| (hash ^ u32::from(byte)).wrapping_mul(0x0100_0193))
 }
 

@@ -389,7 +389,7 @@ impl Document {
         if minimum <= 1 {
             return self.market.plan(&self.text, need, takes);
         }
-        let uniform = !self.market.may_sell(need.by);
+        let uniform = !self.market.may_sell_below(need.by, minimum);
         let price = |p| {
             let listed = self.market.cost(p);
             // Free and buyer-owned products do not create a paid offer.

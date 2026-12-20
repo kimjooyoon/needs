@@ -47,8 +47,10 @@ pub struct Market {
     ends: Array<Thing>,
     /// The products that take nothing.
     sources: Array<u32>,
-    /// A missing bit rules out buyer ownership. Collisions only cause a full check.
-    sellers: lines::Whole<u64>,
+    /// Lowest positive listing per seller fingerprint. Collisions and
+    /// retractions can only lower this bound, never suppress an ownership check.
+    sellers: Table,
+    lowest: Array<u32>,
     /// The last thing that somebody said of a product, under `PRODUCT WHO`: where, and whether it was for it.
     said: Map<(u32, bool)>,
 }
@@ -182,7 +184,8 @@ impl Market {
     pub fn parts(&mut self) -> Vec<&mut dyn Part> {
         let mut parts: Vec<&mut dyn Part> =
             vec![&mut self.products, &mut self.links, &mut self.names, &mut self.ends, &mut self.sources];
-        parts.push(&mut self.sellers);
+        parts.push(&mut self.lowest);
+        parts.extend(self.sellers.parts());
         parts.extend(self.things.parts().into_iter().chain(self.said.parts()));
         parts
     }
@@ -196,7 +199,16 @@ impl Market {
             self.sources.push(number);
         }
         let (line, cost) = (at as u32, product.cost.unwrap_or(0) as u32);
-        *self.sellers |= Self::seller_bit(product.by);
+        if cost > 0 {
+            if let Some(i) = self.sellers.find(product.by, |_| true) {
+                if cost < self.lowest[i as usize] {
+                    self.lowest[i as usize] = cost;
+                }
+            } else {
+                self.sellers.push(product.by);
+                self.lowest.push(cost);
+            }
+        }
         for link in self.links.slice(gives as usize..self.links.len()) {
             let thing = &mut self.ends[link.thing as usize];
             if link.next == NONE {
@@ -219,12 +231,8 @@ impl Market {
         number
     }
 
-    fn seller_bit(who: &str) -> u64 {
-        1 << (crate::demand::hash(who) % 64)
-    }
-
-    pub(crate) fn may_sell(&self, who: &str) -> bool {
-        *self.sellers & Self::seller_bit(who) != 0
+    pub(crate) fn may_sell_below(&self, who: &str, minimum: u32) -> bool {
+        self.sellers.find(who, |_| true).is_some_and(|i| self.lowest[i as usize] < minimum)
     }
 
     /// Links a product to all that it takes, or gives. `last` is where a thing has its last link of that kind. Returns
