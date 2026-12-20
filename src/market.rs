@@ -413,7 +413,9 @@ impl Market {
         groups
             .into_iter()
             .filter_map(|(key, group)| {
-                if group.len() != goals.len() {
+                // Outstanding purchases can require an already-listed goal.
+                // Preserve input order for the normal plan and its quote ID.
+                if group.len() != goals.len() && !goals.iter().all(|goal| group.contains_key(goal)) {
                     return None;
                 }
                 let mut plan = Vec::new();

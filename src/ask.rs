@@ -76,13 +76,7 @@ pub fn offers(
     let (payer, budget, plan) = get(document, name, "need", |need| {
         let mut need = need.clone();
         need.has.extend(held.gives.iter().map(String::as_str));
-        if !held.takes.is_empty() {
-            // Several pending products may need the same input, including a
-            // goal the buyer already listed. Keep the first occurrence.
-            let mut seen = std::collections::HashSet::new();
-            need.wants.extend(held.takes.iter().map(String::as_str));
-            need.wants.retain(|thing| seen.insert(*thing));
-        }
+        need.wants.extend(held.takes.iter().map(String::as_str));
         let budget = need.budget;
         need.budget = budget.map(|limit| limit.saturating_sub(held.cost));
         let takes = |s: &Statement| {

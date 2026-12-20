@@ -699,6 +699,7 @@ fn outstanding_orders_use_the_remaining_budget_and_unique_inputs() {
         assert!(quote(79, 20, inputs).unwrap_err().contains("ann has 79"));
         assert!(quote(19, 20, inputs).is_err());
     }
+    assert_eq!(&quote(100, 20, &["a"]).unwrap()[1..], ["offer n.l ann 40 bob", "offer n.r ann 40 eve"]);
     assert!(quote(80, u64::MAX, &[]).is_err());
 }
 
