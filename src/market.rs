@@ -93,7 +93,7 @@ pub struct Plan {
     /// The numbers of the same products.
     pub products: Vec<u32>,
     pub cost: u64,
-    /// What the dearest of the wanted things costs by itself.
+    /// Price up to which a new product could change this choice.
     pub horizon: u64,
 }
 
@@ -336,12 +336,88 @@ impl Market {
         if !lacking.is_empty() {
             return Err(lacking);
         }
-        let horizon = known.iter().map(|goal| best[goal].0).max().unwrap_or(0);
-        let order = self.order(&best, known);
-        let cost = order.iter().map(|at| u64::from(self.products[*at as usize].cost)).sum();
+        let mut horizon = known.iter().map(|goal| best[goal].0).max().unwrap_or(0);
+        let mut order = self.order(&best, &known);
+        let mut cost = order.iter().map(|at| u64::from(self.products[*at as usize].cost)).sum();
+        if known.len() > 1
+            && let Some(budget) = need.budget.filter(|budget| cost > *budget)
+        {
+            // A newly added bundle can exceed the price of any one goal.
+            horizon = horizon.max(budget);
+            if let Some((price, plan)) = self.shared_plan(need, &known, budget, takes) {
+                cost = price;
+                order = plan;
+            }
+        }
         let second = |line: String| line.split_whitespace().nth(1).map(str::to_string);
         let name = |product: &u32| text.line(self.line(*product)).ok().and_then(second).unwrap_or_default();
         Ok(Plan { steps: order.iter().map(name).collect(), products: order, cost, horizon })
+    }
+
+    // Consider a bundle or several offers sharing a single missing input.
+    // Each candidate is executable from what the buyer owns plus at most
+    // one directly purchasable prerequisite. No recursion over cycles.
+    fn shared_plan(
+        &self,
+        need: &Statement,
+        goals: &[u32],
+        budget: u64,
+        takes: impl Fn(u32) -> bool,
+    ) -> Option<(u64, Vec<u32>)> {
+        let held: HashSet<_> = need.has.iter().filter_map(|thing| self.find(thing)).collect();
+        let sellers = |thing: u32| self.linked(self.ends[thing as usize].given);
+        let usable = |p: u32| self.cost(p) <= budget && self.fits(p, need) && takes(p);
+        let inputs =
+            |p: u32| self.links.slice(self.takes(p)).iter().map(|link| link.thing).filter(|t| !held.contains(t));
+        let mut groups = HashMap::<Option<u32>, HashMap<u32, (u64, u32)>>::new();
+        let mut bundles = HashMap::new();
+        for &goal in goals {
+            for product in sellers(goal).filter(|p| usable(*p)) {
+                let mut required = inputs(product);
+                let key = required.next();
+                if required.next().is_some() {
+                    continue;
+                }
+                let offer = (self.cost(product), product);
+                let group = groups.entry(key).or_default();
+                let best = group.entry(goal).or_insert(offer);
+                *best = (*best).min(offer);
+                if goal == goals[0] {
+                    let gives = self.links.slice(self.gives(product));
+                    if goals.iter().all(|g| gives.iter().any(|x| x.thing == *g)) {
+                        let best = bundles.entry(key).or_insert(offer);
+                        *best = (*best).min(offer);
+                    }
+                }
+            }
+        }
+        groups
+            .into_iter()
+            .filter_map(|(key, group)| {
+                if group.len() != goals.len() {
+                    return None;
+                }
+                let mut plan = Vec::new();
+                if let Some(input) = key {
+                    let (_, source) = sellers(input)
+                        .filter(|p| inputs(*p).next().is_none() && usable(*p))
+                        .map(|p| (self.cost(p), p))
+                        .min()?;
+                    plan.push(source);
+                }
+                let mut steps: Vec<_> = group.values().map(|&(_, p)| p).collect();
+                steps.sort_unstable();
+                steps.dedup();
+                if let Some(&(price, single)) = bundles.get(&key)
+                    && price <= steps.iter().map(|&p| self.cost(p)).sum::<u64>()
+                {
+                    steps = vec![single];
+                }
+                plan.extend(steps);
+                let cost = plan.iter().map(|&p| self.cost(p)).sum::<u64>();
+                (cost <= budget).then_some((cost, plan))
+            })
+            .min()
     }
 
     /// Finds the cheapest way to each of `goals`, for someone who has these things.
@@ -404,10 +480,10 @@ impl Market {
     }
 
     /// The products behind `goals`, each after those that it builds on.
-    fn order(&self, best: &Best, goals: Vec<u32>) -> Vec<u32> {
+    fn order(&self, best: &Best, goals: &[u32]) -> Vec<u32> {
         let giver = |thing: u32| Some((best.get(&thing)?.1?, false));
         let (mut order, mut done) = (Vec::new(), HashSet::new());
-        let mut stack: Vec<(u32, bool)> = goals.into_iter().filter_map(giver).collect();
+        let mut stack: Vec<(u32, bool)> = goals.iter().copied().filter_map(giver).collect();
         while let Some((product, ready)) = stack.pop() {
             if done.contains(&product) {
                 continue;

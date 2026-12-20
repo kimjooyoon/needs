@@ -25,5 +25,5 @@ pub mod Graph
 --
 -- - Proved: history is kept ({{def Graph.history_is_kept}}); a complaint is no evidence ({{def Language.complaint_is_not_evidence}}).
 -- - Tested against a simple search on random markets, not proved: the answers, and each `diff` against two documents, with the statements and without.
--- - A plan may not be the cheapest if several of its steps use the same product.
+-- - If a plan for several goals exceeds the budget, the search also checks bundles and offers sharing one directly available input. A plan may still miss cheaper combinations, especially across longer chains.
 -- - Authors are checked only in signed documents ([lines](https://github.com/kimjooyoon/lines)). One person with several keys can make up a reputation.

@@ -630,3 +630,53 @@ fn the_last_word_counts() {
     );
     assert_eq!((document.against("p"), document.against("q")), (1, 0));
 }
+
+#[test]
+fn shared_input_is_paid_once_when_separate_orders_exceed_budget() {
+    let direct = "product one by bob gives a cost=4\nproduct two by eve gives b cost=4\n";
+    let shared = "product prepare by dan gives core cost=4\nproduct x by cy takes core gives a cost=1\nproduct y by jay takes core gives b cost=1\n";
+    let check = |added: &str, budget: u64| {
+        let doc = parse(&format!("{direct}{added}need n by ann wants a b cost<={budget}\n")).unwrap();
+        doc.get("n", |need, _| doc.plan(need).unwrap()).unwrap()
+    };
+    let plan = check(shared, 6);
+    assert_eq!(plan.cost, 6);
+    assert_eq!(plan.steps, ["prepare", "x", "y"]);
+    assert_eq!(check(shared, 8).steps, ["two", "one"]);
+    assert!(check(shared, 5).cost > 5);
+    assert!(check(&format!("{shared}retract prepare by dan\n"), 6).cost > 6);
+    assert!(check("product x by cy takes b gives a cost=1\nproduct y by jay takes a gives b cost=1\n", 4).cost > 4);
+    let bundle = "product both by cy gives a b cost=6\n";
+    let plan = check(bundle, 6);
+    assert_eq!(plan.steps, ["both"]);
+    assert_eq!(plan.cost, 6);
+    assert!(check("product both by cy takes hidden gives a b cost=6\n", 6).cost > 6);
+}
+
+#[test]
+fn shared_plan_checks_filters_and_reopens_when_a_bundle_costs_more_than_one_goal() {
+    let base =
+        "product one by bob gives a cost=4\nproduct two by eve gives b cost=4\nneed n by ann wants a b cost<=6\n";
+    let bundle = "product both by cy gives a b cost=6\n";
+    let doc = parse(&format!("{base}{bundle}")).unwrap();
+    let filtered = doc
+        .get("n", |need, _| {
+            doc.plan_with(need, &Known::default(), |product| product.name != "both", |_, _| None).unwrap()
+        })
+        .unwrap();
+    assert_eq!(filtered.cost, 8);
+    let path = std::env::temp_dir().join(format!("needs-bundle-{}", std::process::id()));
+    std::fs::write(&path, base).unwrap();
+    let mut store = Store::with_keys(path.to_str().unwrap(), "none".into());
+    let changed: Document = store.suppose("diff", bundle).unwrap();
+    let changes = changed.changed();
+    assert_eq!(changes.len(), 1);
+    assert_eq!(changes[0].met, [None, Some(6)]);
+    std::fs::write(&path, format!("{base}{bundle}")).unwrap();
+    let mut store = Store::with_keys(path.to_str().unwrap(), "none".into());
+    let changed: Document = store.suppose("diff", "retract both by cy\n").unwrap();
+    let changes = changed.changed();
+    assert_eq!(changes.len(), 1);
+    assert_eq!(changes[0].met, [Some(6), None]);
+    std::fs::remove_file(path).unwrap();
+}
