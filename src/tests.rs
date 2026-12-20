@@ -855,3 +855,37 @@ fn single_input_alternatives_do_not_hide_multi_input_steps_or_cycles() {
     assert_eq!(plan.steps, ["first", "slow", "end"]);
     assert_eq!(plan.cost, 6);
 }
+
+#[test]
+fn paired_inputs_are_order_independent_and_reopen_only_after_two_denials() {
+    let data = "product x by bob gives x cost=1\nproduct z by cy gives z cost=2\nproduct other by sam gives q cost=2\nproduct direct by dan gives y cost=7\nproduct a by a takes x z gives y cost=1\nproduct b by b takes z x gives y cost=1\nproduct c by c takes x z gives y cost=2\nproduct d by d takes q x gives y cost=3\nproduct e by e takes x z gives y cost=4\nproduct loop by mal takes y gives x\nneed n by ann wants y\n";
+    let doc = parse(data).unwrap();
+    for (deny, winner, cost) in [("", "a", 4), ("a", "b", 4), ("ab", "c", 5), ("abc", "d", 6), ("abcd", "direct", 7)] {
+        let checked = std::cell::RefCell::new(Vec::new());
+        let plan = doc
+            .get("n", |n, _| {
+                doc.plan_with(
+                    n,
+                    &Known::default(),
+                    |p| {
+                        checked.borrow_mut().push(p.name.to_string());
+                        !deny.contains(p.name)
+                    },
+                    |_, _| None,
+                )
+                .unwrap()
+            })
+            .unwrap();
+        assert_eq!(plan.steps.last().unwrap(), winner);
+        assert_eq!(plan.cost, cost);
+        assert_eq!(checked.into_inner(), ["x", "z", "other", "a", "b", "c", "d", "direct"][..4 + deny.len()]);
+    }
+}
+
+#[test]
+fn pairs_with_shared_or_missing_inputs_do_not_unlock_each_other() {
+    let doc=parse("product guard by bob takes x missing gives out cost=1\nproduct both by eve takes x y gives out extra cost=4\nproduct final by sam takes out extra y gives result cost=1\nneed n by ann has x y wants result\n").unwrap();
+    let plan = doc.get("n", |n, _| doc.plan(n).unwrap()).unwrap();
+    assert_eq!(plan.steps, ["both", "final"]);
+    assert_eq!(plan.cost, 5);
+}

@@ -603,6 +603,16 @@ impl Market {
         Some(best)
     }
 
+    // Products are linked once per distinct input. For a pair, the
+    // second input to settle can read the first one's final price.
+    fn partner(&self, p: u32, input: u32) -> Option<u32> {
+        match self.links.slice(self.takes(p)) {
+            [_] => Some(NONE),
+            [a, b] => Some(if a.thing == input { b.thing } else { a.thing }),
+            _ => None,
+        }
+    }
+
     fn only_output(&self, p: u32) -> Option<u32> {
         let gives = self.gives(p);
         (gives.len() == 1).then(|| self.links[gives.start].thing)
@@ -649,11 +659,18 @@ impl Market {
             if let Some(rejected) = giver
                 && !fits(rejected)
             {
-                // Restore the rest exactly once, in competition with all other paths.
+                // Only the runner-up can reopen a group. Both cheaper
+                // candidates have already failed in global queue order.
                 if retry != NONE {
+                    let partner = self.partner(rejected, retry).unwrap();
+                    let extra = if partner == NONE { 0 } else { best[&partner].0 };
+                    let paid = best[&retry].0.saturating_add(extra);
                     for p in self.takers(retry).filter(is_useful) {
-                        if p != rejected && self.takes(p).len() == 1 && self.only_output(p) == Some(thing) {
-                            offer(&mut queue, p, best[&retry].0);
+                        if self.partner(p, retry) == Some(partner) && self.only_output(p) == Some(thing) {
+                            let total = paid.saturating_add(charge(p));
+                            if (total, p) > (cost, rejected) {
+                                queue.push(Reverse((total, thing, Some(p), NONE)));
+                            }
                         }
                     }
                 }
@@ -664,37 +681,56 @@ impl Market {
             if open.is_empty() {
                 break;
             }
-            // Alternatives using only this input for the same single output
-            // compete for one queue slot. Keep other outputs independent.
-            let mut target = NONE;
-            let mut leader = (u64::MAX, NONE);
+            // Keep the two cheapest alternatives with identical inputs
+            // and output. Other paths still compete in the same heap.
+            let mut group = None;
+            let mut first = (u64::MAX, NONE);
+            let mut second = first;
             let mut retry = NONE;
+            let mut last = (NONE, Some(cost));
             for taker in self.takers(thing).filter(is_useful) {
-                // A single input is ready now and needs no partial state.
-                let arity = self.takes(taker).len();
-                if arity == 1 {
+                if let Some(partner) = self.partner(taker, thing) {
+                    if last.0 != partner {
+                        last = (
+                            partner,
+                            if partner == NONE {
+                                Some(cost)
+                            } else {
+                                best.get(&partner).map(|v| cost.saturating_add(v.0))
+                            },
+                        );
+                    }
+                    let Some(paid) = last.1 else { continue };
                     if let Some(output) = self.only_output(taker)
-                        && (target == NONE || target == output)
+                        && *group.get_or_insert((partner, output)) == (partner, output)
                     {
-                        if target != NONE {
+                        if second.1 != NONE {
                             retry = thing;
                         }
-                        target = output;
-                        leader = leader.min((cost.saturating_add(charge(taker)), taker));
+                        let pair = (paid.saturating_add(charge(taker)), taker);
+                        if pair < first {
+                            second = first;
+                            first = pair;
+                        } else {
+                            second = second.min(pair);
+                        }
                     } else {
-                        offer(&mut queue, taker, cost);
+                        offer(&mut queue, taker, paid);
                     }
                     continue;
                 }
                 let (count, paid) = found.entry(taker).or_default();
                 *count += 1;
                 *paid = paid.saturating_add(cost);
-                if *count == arity {
+                if *count == self.takes(taker).len() {
                     offer(&mut queue, taker, *paid);
                 }
             }
-            if target != NONE {
-                queue.push(Reverse((leader.0, target, Some(leader.1), retry)));
+            if let Some((_, target)) = group {
+                queue.push(Reverse((first.0, target, Some(first.1), NONE)));
+                if second.1 != NONE {
+                    queue.push(Reverse((second.0, target, Some(second.1), retry)));
+                }
             }
         }
         best
