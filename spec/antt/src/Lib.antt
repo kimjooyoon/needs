@@ -2,28 +2,3 @@
 
 pub mod Language
 pub mod Graph
-
---@doc AGENTS.md 10
--- `target/release/needs` lists the questions. `cargo formal find WORDS` finds code, tests, specs and plans, `show NAME` shows it, `impact NAME` what uses it, `help` all tools; Claude Code runs the checks by itself. Files that say "Generated" come from the sources they name. After a change: `cargo formal ship MESSAGE`. Write tools in Rust.
-
---@doc CLAUDE.md 10
--- @AGENTS.md
-
---@doc README.md 10
--- # needs
---
--- Needs, products and evidence, one statement on a line, and the search for products that satisfy a need. Part of [WTN](https://github.com/kimjooyoon/wtn).
---
--- ```text
--- complaint slow-reports by mina "The weekly report takes a day"
--- need weekly-report by scout from slow-reports has email wants report cost<=20 liked=1
--- product mail-export by acme takes email gives pdf cost=2
--- product writer by chan takes pdf gives report cost=5
--- ```
---
--- `needs` lists the questions, `needs FILE why weekly-report` answers one, and `needs FILE batch -` many. `diff STATEMENTS` says what a product, a price or a retraction would change for all needs, and adds nothing. The market [wtn](https://github.com/kimjooyoon/wtn) buys with them what a need wants, from [deals](https://github.com/kimjooyoon/deals), and counts for `liked=N` what came of all orders of a product: the buyers for it less those against it. What a buyer complains about isn't bought for them again. A need with `every=7` comes back 7 days after it was bought; whoever buys counts the days.
---
--- - Proved: history is kept ({{def Graph.history_is_kept}}); a complaint is no evidence ({{def Language.complaint_is_not_evidence}}).
--- - Tested against a simple search on random markets, not proved: the answers, and each `diff` against two documents, with the statements and without.
--- - If a plan for several goals exceeds the budget, the search also checks bundles and offers sharing one directly available input. A plan may still miss cheaper combinations, especially across longer chains.
--- - Authors are checked only in signed documents ([lines](https://github.com/kimjooyoon/lines)). One person with several keys can make up a reputation.
