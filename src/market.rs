@@ -74,6 +74,7 @@ pub struct Plan {
     pub products: Vec<u32>,
     pub cost: u64,
     pub horizon: u64,
+    pub(crate) stable_from: Option<u64>,
 }
 
 type Best = HashMap<u32, (u64, Option<u32>)>;
@@ -378,6 +379,7 @@ impl Market {
         let mut horizon = known.iter().map(|goal| best[goal].0).max().unwrap_or(0);
         let mut order = self.order(&best, &known);
         let mut cost = order.iter().copied().map(&price).sum();
+        let stable_from = need.budget.is_none_or(|limit| cost <= limit).then_some(cost);
         if known.len() > 1
             && let Some(budget) = need.budget.filter(|budget| cost > *budget)
         {
@@ -418,7 +420,7 @@ impl Market {
         }
         let second = |line: String| line.split_whitespace().nth(1).map(str::to_string);
         let name = |product: &u32| text.line(self.line(*product)).ok().and_then(second).unwrap_or_default();
-        Ok(Plan { steps: order.iter().map(name).collect(), products: order, cost, horizon })
+        Ok(Plan { steps: order.iter().map(name).collect(), products: order, cost, horizon, stable_from })
     }
 
     fn cheaper_bundle(

@@ -1002,3 +1002,15 @@ fn whole_bundle_beats_ten_items_without_lowering_the_budget() {
         assert_eq!((plan.cost, plan.steps), (15, vec!["best".to_owned()]));
     }
 }
+
+#[test]
+fn quote_budget_floor_precedes_bundle_discounts_and_excludes_fallbacks() {
+    let base = "product l by b gives a cost=4\nproduct r by b gives b cost=4\nproduct both by c gives a b cost=6\n";
+    for (budget, expected) in [(8, None), (9, None), (10, Some(10)), (20, Some(10))] {
+        let doc = parse(&format!("{base}need n by buyer wants a b cost<={budget}\n")).unwrap();
+        let held = Held { cost: 2, ..Held::default() };
+        let priced = crate::priced_offers(&doc, "n", &held, &Known::default(), |_| true, |_, _| None, 0).unwrap();
+        assert_eq!(priced.stable_from, expected);
+        assert_eq!(priced.lines[1], "offer n.both buyer 6 c");
+    }
+}

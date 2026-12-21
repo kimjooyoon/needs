@@ -7,7 +7,7 @@ mod names;
 #[cfg(test)]
 mod tests;
 
-pub use ask::{Held, Known, TOOL, names, offers, offers_at_least};
+pub use ask::{Held, Known, PricedOffers, TOOL, names, offers, offers_at_least, priced_offers};
 pub use lang::{Document, Statement};
 
 pub fn main() -> std::process::ExitCode {

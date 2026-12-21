@@ -72,6 +72,23 @@ pub fn offers_at_least(
     praise: impl Fn(&Statement, i64) -> Option<i64>,
     minimum: u32,
 ) -> Result<Vec<String>, String> {
+    priced_offers(document, name, held, known, can, praise, minimum).map(|plan| plan.lines)
+}
+
+pub struct PricedOffers {
+    pub lines: Vec<String>,
+    pub stable_from: Option<u64>,
+}
+
+pub fn priced_offers(
+    document: &Document,
+    name: &str,
+    held: &Held,
+    known: &Known,
+    can: impl Fn(&Statement) -> bool,
+    praise: impl Fn(&Statement, i64) -> Option<i64>,
+    minimum: u32,
+) -> Result<PricedOffers, String> {
     let (payer, budget, plan) = get(document, name, "need", |need| {
         let mut need = need.clone();
         need.has.extend(held.gives.iter().map(String::as_str));
@@ -125,7 +142,8 @@ pub fn offers_at_least(
             cost => format!("offer {name}.{step} {payer} {} {}", cost.max(minimum.into()), product.by),
         })?);
     }
-    Ok(lines)
+    let stable_from = plan.stable_from.and_then(|floor| held.cost.checked_add(floor));
+    Ok(PricedOffers { lines, stable_from })
 }
 
 fn gaps(document: &Document, _: &str) -> Result<Value, String> {
