@@ -1,6 +1,3 @@
-//! What the needs of a document lack. It is kept, and after a change of the market only the needs that the change
-//! can concern are planned again.
-
 use std::collections::HashSet;
 
 use bytemuck::{Pod, Zeroable};
@@ -10,24 +7,16 @@ use crate::market::Reach;
 
 #[derive(Default)]
 pub struct Demand {
-    /// In the order of the text.
     needs: Array<Need>,
-    // Block-local offsets keep reverse lookup at two bytes per need plus the bucket heads.
     heads: Array<u16>,
     previous: Array<u16>,
-    /// What the needs have and want, each need's after those of the one before it.
     things: Array<u32>,
-    /// What the plans buy and what the needs lack, as chains.
     links: Array<Link>,
-    /// What became of products since the last time.
     changed: Array<Change>,
-    /// For each wanted thing, the head and length of its chain of needs.
     wanted: Array<[u32; 2]>,
     requests: Array<Link>,
-    /// New needs form a suffix. Older ones without an outcome are kept separately.
     settled: Whole<usize>,
     pending: Array<u32>,
-    /// Links left behind by replaced plans.
     stale: Whole<usize>,
 }
 
@@ -35,9 +24,7 @@ pub struct Demand {
 #[repr(C)]
 struct Change {
     product: u32,
-    /// [`ADDED`], [`RETRACTED`] or [`JUDGED`].
     what: u32,
-    /// A hash of who did that.
     who: u32,
 }
 
@@ -48,17 +35,12 @@ pub const JUDGED: u32 = 2;
 #[derive(Clone, Copy, Pod, Zeroable)]
 #[repr(C)]
 struct Need {
-    /// The number of the statement.
     number: u32,
     has: u32,
     wants: u32,
-    /// The outcome tag, plus SINGLE when the value fits here.
     outcome: u32,
-    /// One product or missing thing, or the head of its chain.
     plan: u32,
-    /// A hash of who needs it.
     by: u32,
-    /// What the dearest of the things cost that it wants. A product that costs more changes nothing for it.
     horizon: u32,
 }
 
@@ -80,21 +62,17 @@ impl Need {
 #[derive(Clone, Copy, Pod, Zeroable)]
 #[repr(C)]
 struct Link {
-    /// A thing, or a product.
     number: u32,
-    /// Another one of the same chain, or [`END`], its end.
     next: u32,
 }
 
 #[cfg_attr(test, derive(Debug, PartialEq))]
 pub enum Outcome {
-    /// With the products to buy.
     Solved(Vec<u32>),
     TooDear(Vec<u32>),
     Lacks(Vec<u32>),
 }
 
-/// FNV-1a.
 pub(crate) fn hash(who: &str) -> u32 {
     who.bytes().fold(0x811c_9dc5, |hash, byte| (hash ^ u32::from(byte)).wrapping_mul(0x0100_0193))
 }
@@ -149,7 +127,6 @@ impl Demand {
         });
     }
 
-    /// The needs of somebody, the last one first, and maybe a few of others.
     pub fn of(&self, who: &str) -> impl Iterator<Item = usize> {
         let by = hash(who);
         let bucket = by as usize % BUCKETS;
@@ -168,12 +145,10 @@ impl Demand {
         })
     }
 
-    /// Whether the products to buy are known, and not too dear.
     pub fn is_solved(&self, need: usize) -> bool {
         self.needs[need].kind() == SOLVED
     }
 
-    /// Takes in what somebody did to a product: [`ADDED`], [`RETRACTED`] or [`JUDGED`].
     pub fn change(&mut self, product: u32, what: u32, who: &str) {
         self.changed.push(Change { product, what, who: hash(who) });
     }
@@ -186,17 +161,14 @@ impl Demand {
         self.needs.len()
     }
 
-    /// Stands for whoever has this need.
     pub fn who(&self, need: usize) -> u32 {
         self.needs[need].by
     }
 
-    /// The number of the statement of a need.
     pub fn number(&self, need: usize) -> u32 {
         self.needs[need].number
     }
 
-    /// What a need has and wants.
     pub fn need(&self, need: usize) -> (&[u32], &[u32]) {
         let Need { has, wants, .. } = self.needs[need];
         let end = if need + 1 < self.needs.len() { self.needs[need + 1].has as usize } else { self.things.len() };
@@ -207,7 +179,6 @@ impl Demand {
         (0..self.pending.len()).map(|i| self.pending[i] as usize).chain(*self.settled..self.needs.len())
     }
 
-    /// Use the full scan if collecting and sorting the candidates would cost more.
     fn candidates(&self, reach: &Reach) -> Option<Vec<usize>> {
         let limit = self.needs.len() / 16;
         if self.pending.len() + (self.needs.len() - *self.settled) >= limit || self.wanted.len() > self.needs.len() {
@@ -230,10 +201,8 @@ impl Demand {
         Some(found)
     }
 
-    /// The needs whose outcome isn't known, or may be another since the last time.
     pub fn open(&self, reach: Option<&Reach>, cost: impl Fn(u32) -> u64) -> Vec<usize> {
         let Some(reach) = reach else { return self.unknown().collect() };
-        // Among additions only the cheapest can change whether the cost fits a horizon.
         let (mut judges, mut removed) = (HashSet::new(), HashSet::new());
         let mut cheapest: Option<u64> = None;
         for i in 0..self.changed.len() {
@@ -293,7 +262,6 @@ impl Demand {
         (self.needs[need].outcome, self.needs[need].plan) = (tag, plan);
     }
 
-    /// Keeps what came out for all that were open.
     pub fn settle(&mut self, outcomes: impl IntoIterator<Item = (usize, Outcome, u64)>) {
         for (need, outcome, horizon) in outcomes {
             let old = self.needs[need];
@@ -312,7 +280,6 @@ impl Demand {
         self.pending = left;
         *self.settled = self.needs.len();
         self.changed = Array::default();
-        // What earlier outcomes left is dropped when it is most of the list.
         if *self.stale > self.links.len() - *self.stale + self.needs.len() {
             *self.stale = 0;
             let all: Vec<_> = (0..self.needs.len()).filter_map(|need| Some((need, self.known(need)?))).collect();

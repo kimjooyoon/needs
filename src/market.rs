@@ -1,10 +1,3 @@
-//! The one search that answers every question about a document.
-//!
-//! A product turns the things that it takes into the things that it gives. From
-//! what a need has, the search finds the cheapest way to every thing that products
-//! can make, alone or one after another (Knuth's version of Dijkstra's algorithm).
-//! It stops at what the need wants, and costs nothing for the rest of the market.
-
 use std::cmp::Reverse;
 use std::collections::{BinaryHeap, HashMap, HashSet};
 use std::ops::Range;
@@ -14,10 +7,8 @@ use lines::{Array, Map, Part, Table, Text};
 
 use crate::lang::Statement;
 
-/// See [`Market::reach_of`].
 pub struct Reach {
     before: Vec<bool>,
-    /// Can somebody get there who has nothing?
     from_nothing: bool,
     after: Vec<bool>,
 }
@@ -33,39 +24,26 @@ impl Reach {
     }
 }
 
-/// The products of a document, ready to search. It grows with the document.
-/// The names of products aren't in it, but where their lines start in the text.
 #[derive(Default)]
 pub struct Market {
-    /// In the order of the text.
     products: Array<Product>,
-    /// What the products take and give, each product's after those of the one before it.
     links: Array<Link>,
     things: Table,
-    /// The names of all things, one after another.
     names: Array<u8>,
     ends: Array<Thing>,
-    /// The products that take nothing.
     sources: Array<u32>,
-    /// Only matching tags need an exact name check. Each mask skips
-    /// a block of 64 products when none can belong to the buyer.
     sellers: Array<[u16; 64]>,
     masks: Array<u64>,
-    /// The last thing that somebody said of a product, under `PRODUCT WHO`: where, and whether it was for it.
     said: Map<(u32, bool)>,
 }
 
 #[derive(Clone, Copy, Pod, Zeroable)]
 #[repr(C)]
 struct Thing {
-    /// Where its name ends in the names.
     end: u32,
-    /// The last links by which a product takes it and gives it, or [`NONE`].
     taken: u32,
     given: u32,
-    /// Earliest cheapest listing when every seller is direct. Retractions can leave a stale candidate.
     first: u32,
-    /// At this price an earlier listing can tie or a bundle can queue another output.
     bound: u32,
 }
 
@@ -73,12 +51,9 @@ struct Thing {
 #[repr(C)]
 struct Product {
     line: u32,
-    /// [`RETRACTED`], if it is sold no more.
     cost: u32,
-    /// Where its links begin: first what it takes, then what it gives.
     takes: u32,
     gives: u32,
-    /// How many people speak against it, and for it.
     people: [u32; 2],
 }
 
@@ -87,7 +62,6 @@ struct Product {
 struct Link {
     thing: u32,
     product: u32,
-    /// The link before this one by which a product takes, or gives, the same thing, or [`NONE`].
     next: u32,
 }
 
@@ -96,32 +70,23 @@ const RETRACTED: u32 = u32::MAX;
 
 #[derive(Debug, PartialEq)]
 pub struct Plan {
-    /// The products to use, in order.
     pub steps: Vec<String>,
-    /// The numbers of the same products.
     pub products: Vec<u32>,
     pub cost: u64,
-    /// Price up to which a new product could change this choice.
     pub horizon: u64,
 }
 
-/// The cheapest way to each thing that was found: its cost, and the product that gives it, if any has to.
 type Best = HashMap<u32, (u64, Option<u32>)>;
 
-/// Finds out what can be had at all, whatever it costs. That needs no more than a look at some numbers.
 pub struct Walk<'a> {
     market: &'a Market,
-    /// The number of this walk, which tells what was found in it from what was found before.
     round: u32,
-    /// In which walk each thing was found last.
     seen: Vec<u32>,
-    /// For each product, in which walk something that it takes was found last, and how many of those things.
     found: Vec<[u32; 2]>,
     things: Vec<u32>,
 }
 
 impl Walk<'_> {
-    /// What somebody who has some things lacks of what they want, or `None` if it takes a search to say that.
     pub fn lacking(&mut self, has: &[u32], wants: &[u32]) -> Option<Vec<u32>> {
         let market = self.market;
         self.round += 1;
@@ -140,7 +105,7 @@ impl Walk<'_> {
                     continue;
                 }
                 if product.people[0] > 0 {
-                    return None; // It depends on who speaks against it.
+                    return None;
                 }
                 for link in market.links.slice(market.gives(number)) {
                     get(&mut self.things, &mut self.seen, self.round, link.thing);
@@ -214,7 +179,6 @@ impl Market {
         parts
     }
 
-    /// Takes in a product, whose line starts at this position of the text, and gives its number.
     pub fn add(&mut self, at: u64, product: &Statement) -> u32 {
         let number = self.products.len() as u32;
         let takes = self.link(number, &product.takes, |thing| &mut thing.taken);
@@ -270,8 +234,6 @@ impl Market {
         })
     }
 
-    /// Links a product to all that it takes, or gives. `last` is where a thing has its last link of that kind. Returns
-    /// where these links begin.
     fn link(&mut self, product: u32, things: &[&str], last: fn(&mut Thing) -> &mut u32) -> u32 {
         let start = self.links.len() as u32;
         for word in things {
@@ -282,18 +244,14 @@ impl Market {
         start
     }
 
-    /// Sells this product no more.
     pub fn retract(&mut self, product: u32) {
         self.products[product as usize].cost = RETRACTED;
     }
 
-    /// The number of the product whose line starts here.
     pub fn product(&self, at: u64) -> u32 {
         self.products.partition_point(|product| u64::from(product.line) < at) as u32
     }
 
-    /// Takes in, or takes back, what somebody says of a product. Only the last thing that they say counts, and whoever
-    /// takes that back says nothing.
     pub fn judge(&mut self, product: u32, who: &str, says: (u32, bool), take_back: bool) {
         let people = &mut self.products[product as usize].people;
         self.said.update(format!("{product} {who}").into(), |last| {
@@ -306,23 +264,19 @@ impl Market {
         });
     }
 
-    /// Does somebody speak for this product, or against it?
     pub fn says(&self, who: &str, product: u32) -> Option<bool> {
         self.said.get(&format!("{product} {who}")).map(|said| said.1)
     }
 
-    /// How many people speak against a product, and for it.
     pub fn people(&self, product: u32) -> [u32; 2] {
         self.products[product as usize].people
     }
 
-    /// Is it sold, and not one that the buyer speaks against?
     fn fits(&self, number: u32, need: &Statement) -> bool {
         let product = self.products[number as usize];
         product.cost != RETRACTED && (product.people[0] == 0 || self.says(need.by, number) != Some(false))
     }
 
-    /// More than anything, if it is sold no more.
     pub fn cost(&self, product: u32) -> u64 {
         match self.products[product as usize].cost {
             RETRACTED => u64::MAX,
@@ -330,7 +284,6 @@ impl Market {
         }
     }
 
-    /// The number of a thing, which may be new.
     pub fn number(&mut self, name: &str) -> u32 {
         self.find(name).unwrap_or_else(|| {
             self.names.extend(name.as_bytes());
@@ -360,24 +313,19 @@ impl Market {
         self.products[product as usize].gives as usize..end
     }
 
-    /// The products of this link and of those before it.
     fn linked(&self, last: u32) -> impl Iterator<Item = u32> {
         let link = |at: u32| (at != NONE).then(|| self.links[at as usize]);
         std::iter::successors(link(last), move |found| link(found.next)).map(|found| found.product)
     }
 
-    /// The products that take a thing.
     fn takers(&self, thing: u32) -> impl Iterator<Item = u32> {
         self.linked(self.ends[thing as usize].taken)
     }
 
-    /// Where the line of a product starts in the text.
     pub fn line(&self, product: u32) -> u64 {
         self.products[product as usize].line.into()
     }
 
-    /// Whom a change of these products can concern: those who have something that can lead to them, and want
-    /// something that they can lead to.
     pub fn reach_of(&self, products: &[u32]) -> Reach {
         let walk = |back: bool| {
             let (mut seen, mut from_nothing) = (vec![false; self.ends.len()], false);
@@ -401,10 +349,6 @@ impl Market {
         Reach { before, from_nothing, after: walk(false).0 }
     }
 
-    /// The products that get someone who has `has` to all of `wants`, or else the
-    /// things that nobody makes. A product that several steps build on is paid
-    /// once, so the plan costs at most what the search added up, and may not be
-    /// the cheapest of all.
     pub fn plan(&self, text: &Text, need: &Statement, takes: impl Fn(u32) -> bool) -> Result<Plan, Vec<String>> {
         self.plan_priced(text, need, takes, |p| self.cost(p), None)
     }
@@ -437,13 +381,11 @@ impl Market {
         if known.len() > 1
             && let Some(budget) = need.budget.filter(|budget| cost > *budget)
         {
-            // A newly added bundle can exceed the price of any one goal.
             horizon = horizon.max(budget);
             if let Some((price, plan)) = self.shared_plan(need, &known, budget, &takes, &price) {
                 cost = price;
                 order = plan;
             } else if known.len() > 2 && known.iter().any(|g| best[g].0 == 0) {
-                // Independent free goals need not be covered by the paid bundle.
                 let (free, paid): (Vec<_>, Vec<_>) = known.iter().copied().partition(|g| best[g].0 == 0);
                 if paid.len() > 1
                     && let Some((total, plan)) = self.shared_plan(need, &paid, budget, takes, &price)
@@ -462,8 +404,6 @@ impl Market {
             let before = order.len();
             self.prune(&mut order, &known);
             if order.len() != before {
-                // A withdrawn step can change the search even if the final
-                // plan no longer buys it. Recheck relevant changes in Demand.
                 horizon = u64::MAX;
                 cost = order.iter().copied().map(&price).sum();
             }
@@ -473,8 +413,6 @@ impl Market {
         Ok(Plan { steps: order.iter().map(name).collect(), products: order, cost, horizon })
     }
 
-    // A selected bundle can also supply another goal or prerequisite.
-    // Walk backwards so an input must still be made before its consumer.
     fn prune(&self, order: &mut Vec<u32>, goals: &[u32]) {
         let outputs = |p| self.links.slice(self.gives(p)).iter().map(|link| link.thing);
         if order.len() == 2 && goals.len() == 2 && order.iter().all(|&p| self.takes(p).is_empty()) {
@@ -484,8 +422,6 @@ impl Market {
             }
             return;
         }
-        // Only goals and inputs can become necessary. A bundle may
-        // produce many other things we never have to remember.
         let mut required: HashMap<_, _> = goals.iter().map(|&g| (g, (NONE, true))).collect();
         let inputs = |p| self.links.slice(self.takes(p)).iter().map(|link| link.thing);
         for &p in order.iter() {
@@ -518,9 +454,6 @@ impl Market {
         order.reverse();
     }
 
-    // Consider a bundle or several offers sharing a single missing input.
-    // Each candidate is executable from what the buyer owns plus at most
-    // one directly purchasable prerequisite. No recursion over cycles.
     fn shared_plan(
         &self,
         need: &Statement,
@@ -532,8 +465,6 @@ impl Market {
         let held: HashSet<_> = need.has.iter().filter_map(|thing| self.find(thing)).collect();
         let sellers = |thing: u32| self.linked(self.ends[thing as usize].given);
         let usable = |p: u32| charge(p) <= budget && self.fits(p, need) && takes(p);
-        // Both lists contain direct products only. Intersect in reverse
-        // insertion order and stop as soon as either list is exhausted.
         if let [a, b] = goals
             && [a, b].iter().all(|&&g| self.ends[g as usize].first != NONE)
         {
@@ -564,8 +495,6 @@ impl Market {
                     continue;
                 }
                 let offer = (charge(product), product);
-                // For two goals, distinct direct sellers cannot beat the
-                // separate minima. Only a bundle can save a payment.
                 if key.is_none() && goals.len() == 2 {
                     if goal == goals[0]
                         && self.links.slice(self.gives(product)).iter().any(|x| x.thing == goals[1])
@@ -597,8 +526,6 @@ impl Market {
         groups
             .into_iter()
             .filter_map(|(key, group)| {
-                // Outstanding purchases can require an already-listed goal.
-                // Preserve input order for the normal plan and its quote ID.
                 if group.len() != goals.len() && !goals.iter().all(|goal| group.contains_key(goal)) {
                     return None;
                 }
@@ -626,9 +553,6 @@ impl Market {
             .min()
     }
 
-    // A floor may bring a cheaper listing level with an earlier one. When
-    // another output could reach the queue first, keep the normal traversal
-    // so seller checks and diagnostics occur in their original order.
     fn direct(
         &self,
         goals: &[u32],
@@ -657,8 +581,6 @@ impl Market {
         if chosen.iter().any(|row| row.0 >= bound) {
             return None;
         }
-        // Only a buyer-owned product can undercut a raised minimum.
-        // Compare the actual charge and the original insertion order.
         if let Some(tag) = buyer
             && chosen.iter().any(|&(cost, _, p)| cost > self.cost(p))
         {
@@ -682,8 +604,6 @@ impl Market {
         Some(best)
     }
 
-    // Products are linked once per distinct input. For a pair, the
-    // second input to settle can read the first one's final price.
     fn partner(&self, p: u32, input: u32) -> Option<u32> {
         match self.links.slice(self.takes(p)) {
             [_] => Some(NONE),
@@ -697,7 +617,6 @@ impl Market {
         (gives.len() == 1).then(|| self.links[gives.start].thing)
     }
 
-    /// Finds the cheapest way to each of `goals`, for someone who has these things.
     fn reach(
         &self,
         has: impl Iterator<Item = u32>,
@@ -706,7 +625,6 @@ impl Market {
         fits: impl Fn(u32) -> bool,
     ) -> Best {
         let mut best = Best::new();
-        // For each product, how many of the things that it takes were found, and what they cost.
         let mut found: HashMap<u32, (usize, u64)> = HashMap::new();
         let mut queue: BinaryHeap<_> = has.map(|thing| Reverse((0, thing, None, NONE))).collect();
         let mut open: HashSet<u32> = goals.iter().copied().collect();
@@ -719,9 +637,6 @@ impl Market {
                 queue.extend(gives.iter().map(|link| entry(link.thing)));
                 return;
             }
-            // Private terminal outputs cannot unlock another step or
-            // compete with another seller. Keep their earliest event so
-            // the first seller check still occurs in the same order.
             let mut earliest = NONE;
             for link in gives {
                 let thing = link.thing;
@@ -756,15 +671,12 @@ impl Market {
         while !open.is_empty()
             && let Some(Reverse((cost, thing, giver, retry))) = queue.pop()
         {
-            // (this reads what a product says, so only the cheapest ones are asked)
             if best.contains_key(&thing) {
                 continue;
             }
             if let Some(rejected) = giver
                 && !fits(rejected)
             {
-                // Only the runner-up can reopen a group. Both cheaper
-                // candidates have already failed in global queue order.
                 if retry != NONE {
                     let partner = self.partner(rejected, retry).unwrap();
                     let extra = if partner == NONE { 0 } else { best[&partner].0 };
@@ -785,8 +697,6 @@ impl Market {
             if open.is_empty() {
                 break;
             }
-            // Keep the two cheapest alternatives with identical inputs
-            // and output. Other paths still compete in the same heap.
             let mut group = None;
             let mut first = (u64::MAX, NONE);
             let mut second = first;
@@ -840,8 +750,6 @@ impl Market {
         best
     }
 
-    /// All products that can be of use for these things, also through others, so that whoever buys looks only at these.
-    /// Nothing, if they are more than those to start from: then it is faster to look at all of those.
     fn behind(&self, goals: &[u32]) -> Option<HashSet<u32>> {
         let (mut products, mut things) = (HashSet::new(), HashSet::new());
         let mut left = goals.to_vec();
@@ -852,8 +760,6 @@ impl Market {
             for product in self.linked(self.ends[thing as usize].given) {
                 if products.insert(product) {
                     left.extend(self.links.slice(self.takes(product)).iter().map(|link| link.thing));
-                    // Stop inside high fan-out lists, as soon as the next
-                    // traversal step would fall back to the source scan.
                     if !left.is_empty() && products.len() > self.sources.len() {
                         return None;
                     }
@@ -863,7 +769,6 @@ impl Market {
         Some(products)
     }
 
-    /// The products behind `goals`, each after those that it builds on.
     fn order(&self, best: &Best, goals: &[u32]) -> Vec<u32> {
         let giver = |thing: u32| Some((best.get(&thing)?.1?, false));
         let (mut order, mut done) = (Vec::new(), HashSet::new());

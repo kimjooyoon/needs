@@ -1,5 +1,3 @@
-//! The questions that people and agents can ask. `lines` writes the answers down.
-
 use lines::{Question, Tool, Value, json};
 
 use std::cell::RefCell;
@@ -27,13 +25,10 @@ pub const TOOL: Tool<Document> = Tool {
     ],
 };
 
-/// How much of a long answer is given.
 const SHOWN: usize = 50;
 
-/// How many things are named in an error.
 const LACKING: usize = 20;
 
-/// Shows `look` a statement of this kind, if it isn't retracted.
 fn get<T>(document: &Document, name: &str, kind: &str, look: impl FnOnce(&Statement) -> T) -> Result<T, String> {
     let found = document.get(name, |found, _| {
         if found.kind != kind {
@@ -44,27 +39,19 @@ fn get<T>(document: &Document, name: &str, kind: &str, look: impl FnOnce(&Statem
     found.ok_or(format!("nothing is called {name}; try `find`"))?
 }
 
-/// A name, and what to take instead if somebody else has it. Otherwise whoever is faster could keep others from speaking.
 pub fn names(name: &str) -> impl Iterator<Item = String> {
     std::iter::once(name.to_string()).chain((1..).map(move |i| format!("{name}.{i}")))
 }
 
-/// Which products can be offered now, by their numbers and by how liked they have to be.
 pub type Known = RefCell<HashMap<(u32, Option<u64>), bool>>;
 
-/// What was bought for a need already.
 #[derive(Default)]
 pub struct Held {
-    /// What it gives. Nobody buys that again, also if it can be had for less now, or if its maker sells it no more.
     pub gives: Vec<String>,
-    /// What products take that aren't done yet.
     pub takes: Vec<String>,
     pub cost: u64,
 }
 
-/// The products that meet a need, as offers to their makers, but for what is held. `can` says of a product whether its maker can take
-/// the offer now; one who can't is passed over. It is asked once for each, if `known` is the same for the needs of somebody.
-/// `praise` says how liked a product is, as far as it isn't for `needs` to know, see [`Document::score`].
 pub fn offers(
     document: &Document,
     name: &str,
@@ -76,8 +63,6 @@ pub fn offers(
     offers_at_least(document, name, held, known, can, praise, 0)
 }
 
-/// Plan with a minimum price for each paid external offer. Free products
-/// keep their price. The budget includes any outstanding purchases.
 pub fn offers_at_least(
     document: &Document,
     name: &str,
@@ -94,7 +79,6 @@ pub fn offers_at_least(
         let budget = need.budget;
         need.budget = budget.map(|limit| limit.saturating_sub(held.cost));
         let takes = |s: &Statement| {
-            // (`deals` takes what follows the last dot of an offer for the product)
             if s.name.contains('.') {
                 return false;
             }
@@ -155,8 +139,6 @@ fn gaps(document: &Document, _: &str) -> Result<Value, String> {
     }))
 }
 
-/// Every difference between two markets that matters to somebody is one of these: a need that can be met or can't any
-/// more, that costs less or more, that is too dear, or that lacks less or more.
 fn diff(document: &Document, _: &str) -> Result<Value, String> {
     let changed = document.changed();
     let of = |look: &dyn Fn(&Changed) -> Option<Value>| {

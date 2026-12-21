@@ -1,5 +1,3 @@
-//! Attacks on the language and the search. `lines` has those on files and the server.
-
 use std::collections::HashMap;
 
 use lines::dice::{Dice, rounds};
@@ -19,7 +17,6 @@ fn parse(text: &str) -> Result<Document, String> {
     result.map(|()| document)
 }
 
-/// A statement that owns its words.
 #[derive(Debug, Clone, PartialEq)]
 struct Product {
     name: String,
@@ -52,7 +49,6 @@ fn things(dice: &mut Dice, most: u64) -> Vec<String> {
     (0..dice.roll(most + 1)).map(|_| format!("t{}", dice.roll(7))).collect()
 }
 
-/// A random market, in which some products take nothing, give nothing, cost nothing or go in circles.
 fn random_market(dice: &mut Dice) -> String {
     let mut text = String::new();
     for product in 0..1 + dice.roll(9) {
@@ -62,7 +58,6 @@ fn random_market(dice: &mut Dice) -> String {
     text
 }
 
-/// The cheapest cost of each thing, by trying every product until nothing changes.
 fn slow_costs(products: &[Product], has: &[String]) -> HashMap<String, u64> {
     let mut costs: HashMap<String, u64> = has.iter().map(|thing| (thing.clone(), 0)).collect();
     loop {
@@ -84,7 +79,6 @@ fn slow_costs(products: &[Product], has: &[String]) -> HashMap<String, u64> {
     }
 }
 
-/// What the program says; and `order`, what could be bought if everybody could take an offer and were heard.
 fn ask(store: &mut Store<Document>, question: &str, argument: &str) -> Result<String, String> {
     if question != "order" {
         return TOOL.ask(store, question, argument);
@@ -111,7 +105,6 @@ fn plans_work_and_agree_with_a_slow_search() {
                 assert!(lacking.iter().all(|thing| !costs.contains_key(thing)), "{products:?} {has:?} {wants:?}");
             }
             Ok(plan) => {
-                // Buying the products in this order works, and nothing is bought twice.
                 let (mut owned, mut paid) = (has.clone(), 0);
                 for (i, step) in plan.steps.iter().enumerate() {
                     let product = products.iter().find(|product| product.name == *step).expect("is sold");
@@ -122,7 +115,6 @@ fn plans_work_and_agree_with_a_slow_search() {
                 }
                 assert!(wants.iter().all(|thing| owned.contains(thing)), "{products:?} {has:?} {wants:?} {plan:?}");
                 assert_eq!(paid, plan.cost);
-                // For one thing the search is exact but for what is shared; it is never dearer.
                 assert!(plan.cost <= wants.iter().map(|thing| costs[thing]).sum(), "{products:?} {wants:?} {plan:?}");
                 solved += u64::from(!plan.steps.is_empty());
             }
@@ -157,7 +149,6 @@ fn wrong_statements_are_refused() {
     assert!(parse(&format!("{start}\n# a comment\nretract n by ann \"changed my mind\"")).is_ok());
 }
 
-/// One who writes the same thing often, or many needs, isn't more demand than others.
 #[test]
 fn demand_is_counted_in_people() {
     let mut text: String = (0..30).map(|i| format!("need fake{i} by mal wants junk junk\n")).collect();
@@ -170,7 +161,6 @@ fn demand_is_counted_in_people() {
     assert_eq!(document.gaps(9, 9).missing[2].people, 1);
 }
 
-/// Nobody can stop a need with a cheap product that can't be ordered, or with one that is free and a lie.
 #[test]
 fn a_cheap_product_stops_no_order() {
     let mut text =
@@ -201,7 +191,6 @@ fn a_cheap_product_stops_no_order() {
     assert!(content.contains(&"# lie of mal costs nothing".to_string()), "{content:?}");
 }
 
-/// Whoever goes on from a snapshot gets the same answers as who reads everything.
 #[test]
 fn a_snapshot_forgets_nothing() {
     let folder = std::env::temp_dir().join(format!("needs-snapshot-{}", std::process::id()));
@@ -271,7 +260,6 @@ fn a_long_chain_is_planned_fast() {
 fn nobody_speaks_for_another() {
     let file = std::env::temp_dir().join(format!("needs-{}", std::process::id()));
     let (path, ours, theirs) = (file.to_str().unwrap(), file.with_extension("keys"), file.with_extension("eve"));
-    // (a test that was stopped may have left it, and had the same number)
     _ = std::fs::remove_file(&file);
     let mut store = Store::<Document>::with_keys(path, ours.clone());
     store.key("ann").unwrap();
@@ -281,7 +269,6 @@ fn nobody_speaks_for_another() {
     assert!(eve.add("retract report by ann").is_err());
     assert!(eve.add("retract report by eve").is_err());
     eve.add("product p by eve gives pdf cost=1").unwrap();
-    // The answers don't show signatures.
     assert!(TOOL.ask(&mut store, "why", "report").unwrap().contains(r#"text "Every week""#));
     assert!(ask(&mut store, "order", "report").unwrap().contains("offer report.p "));
     std::fs::remove_file(&file).unwrap();
@@ -291,7 +278,6 @@ fn nobody_speaks_for_another() {
 #[test]
 fn only_what_is_liked_is_bought() {
     let [differ] = rounds(8_000, |_, dice| {
-        // Who said what last of each product, kept apart from the document.
         let market = random_market(dice);
         let count = market.lines().count();
         let mut text = market.clone();
@@ -335,7 +321,6 @@ fn only_what_is_liked_is_bought() {
     assert!(differ > 500, "{differ}");
 }
 
-/// What is kept for `why` against a look at every statement.
 #[test]
 fn what_is_kept_is_what_is_written() {
     let mut dice = Dice(7);
@@ -366,8 +351,6 @@ fn what_is_kept_is_what_is_written() {
     assert!(found.concat().contains(&"n39".to_string()) && found.concat().len() >= 11);
 }
 
-/// The gaps that are kept through many changes against those of a document that is read afresh, and the needs
-/// that use a product against the plans of all needs.
 #[test]
 fn only_what_a_change_concerns_is_planned_again() {
     use lines::Document as _;
@@ -430,7 +413,6 @@ fn only_what_a_change_concerns_is_planned_again() {
     });
 }
 
-/// What a diff says against two documents that are read afresh, one without the statements and one with them.
 #[test]
 fn a_diff_is_the_difference_of_two_documents() {
     let path = std::env::temp_dir().join(format!("needs-diff-{}", std::process::id()));
@@ -510,7 +492,6 @@ fn nobody_buys_again_what_they_complained_about() {
     assert_eq!(steps(&format!("{text}evidence e by ann about bad level=purchased\n"), "n"), ["bad"], "the last word");
 }
 
-/// All questions in a small market, with answers that were worked out by hand.
 #[test]
 fn the_answers_of_a_small_market() {
     let file = std::env::temp_dir().join(format!("needs-small-{}", std::process::id()));
@@ -604,7 +585,6 @@ retract old by joe
     std::fs::remove_file(&file).unwrap();
 }
 
-/// The last thing that somebody said counts, and whoever takes that back says nothing. Who uses this can know better how liked something is.
 #[test]
 fn the_last_word_counts() {
     let said = "product p by mal gives x cost=3\nevidence a by u1 about p level=purchased\n\

@@ -1,5 +1,3 @@
-//! `needs`: asks questions of a document in the Needs Language, and adds to it.
-
 mod ask;
 mod demand;
 mod lang;

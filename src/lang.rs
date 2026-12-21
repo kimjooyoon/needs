@@ -1,22 +1,3 @@
-//! The Needs Language: one statement on a line.
-//!
-//! ```text
-//! KIND NAME by WHO [from NAME..] [about NAME..] [has THING..] [wants THING..]
-//!     [takes THING..] [gives THING..] [cost=N] [cost<=N] [liked=N] [every=DAYS] [level=LEVEL] ["TEXT"]
-//! retract NAME by WHO ["TEXT"]
-//! ```
-//!
-//! A need with `liked=N` takes only products that N more people speak for than against. A person
-//! speaks for a product by evidence about it that is at least `executed`, and against it by a
-//! complaint about it; their last word counts, unless they take it back, and that of its maker doesn't. This is asked when a need is solved or
-//! ordered, not to find out what is missing: a new product wouldn't be liked yet.
-//! Nobody's needs are met by a product that they speak against themselves.
-//!
-//! A need with `every=N` comes back N days after it was met. This language knows no days: who buys counts them.
-//!
-//! A document only grows. A statement refers to earlier ones, and a wrong one is
-//! retracted by a later one.
-
 use std::cmp::Reverse;
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::ops::Range;
@@ -50,55 +31,41 @@ pub struct Statement<'a> {
     pub retracted: bool,
 }
 
-/// What is known of a document. The statements stay in the text, and are read from it when they are needed.
 pub struct Document {
     pub text: Text,
-    /// Where each statement's line starts. A statement's number is its place here.
     starts: Array<u32>,
-    // Line offset and product number for large listings whose remaining
-    // fields are fully represented by their header, price and links.
     wide: Array<[u32; 2]>,
     names: Table,
-    /// For each statement, 1 if it is retracted.
     retracted: Array<u8>,
-    /// For each statement, the place in `about` after the last mention of it, or 0.
     last_about: Array<u32>,
-    /// The number of a statement about another one, and the place after the mention before, or 0.
     about: Array<[u32; 2]>,
     market: Market,
     demand: Demand,
-    /// What was known of the needs before they were last settled for a `diff`.
     before: Vec<(usize, Option<Outcome>)>,
 }
 
-/// What statements change for a need. The costs are before and after them, if it could be met.
 pub struct Changed {
     pub need: String,
     pub budget: Option<u64>,
     pub met: [Option<u64>; 2],
-    /// What it costs now, if that is too much, and how many things it lacks.
     pub too_dear: Option<u64>,
     pub lacks: [usize; 2],
 }
 
-/// What can't be had, by how many people wait for it: one who writes many needs isn't more demand.
 pub struct Gaps {
     pub missing_count: usize,
     pub missing: Vec<Missing>,
     pub too_dear_count: usize,
-    /// Needs, what they would cost, and what they may.
     pub too_dear: Vec<(String, u64, u64)>,
 }
 
 pub struct Missing {
     pub thing: String,
     pub people: usize,
-    /// The first of the needs.
     pub needs: Vec<String>,
 }
 
 impl Document {
-    /// The number of a statement.
     fn number(&self, name: &str) -> Option<u32> {
         self.named(name).map(|(number, _)| number)
     }
@@ -116,7 +83,6 @@ impl Document {
         Some((number, found?))
     }
 
-    /// Shows a statement to `look`, if there is one with this name, with the position of its line.
     pub fn get<T>(&self, name: &str, look: impl FnOnce(&Statement, u64) -> T) -> Option<T> {
         let (number, line) = self.named(name)?;
         self.show_line(number, &line, look)
@@ -149,7 +115,6 @@ impl Document {
         parse_line(line).ok()?
     }
 
-    /// Shows the last statements about this one to `look`, in order. Returns how many there are too.
     pub fn about<T>(&self, name: &str, most: usize, mut look: impl FnMut(&Statement) -> T) -> (usize, Vec<T>) {
         let last = self.number(name).map_or(0, |number| self.last_about[number as usize]);
         let link = |at: u32| (at > 0).then(|| self.about[at as usize - 1]);
@@ -159,8 +124,6 @@ impl Document {
         (all().count(), shown)
     }
 
-    /// Works on all statements, side by side. `look` gets the number and the line of each, and puts together
-    /// what is to be known of them. The results are in the order of the document.
     fn each<T: Send + Default>(&self, look: impl Fn(&mut T, usize, &str) + Sync) -> Result<Vec<T>, String> {
         let work = |share: Range<usize>| {
             let (mut made, mut number) = (T::default(), share.start);
@@ -176,7 +139,6 @@ impl Document {
         side_by_side(self.starts.len(), work).into_iter().collect()
     }
 
-    /// Shows `look` the statements whose lines hold all of these words, which are in small letters.
     pub fn search<T: Send + Default>(
         &self,
         words: &[String],
@@ -193,10 +155,8 @@ impl Document {
         })
     }
 
-    /// Plans these needs, side by side. Gives those for which something else comes out than is known.
     fn outcomes(&self, needs: &[usize]) -> Vec<(usize, Outcome, u64)> {
         let plan = |need: usize, s: &Statement| {
-            // (how liked a product is counts when it is bought: no new one would be liked any more)
             let plan = self.market.plan(&self.text, s, |_| true);
             let horizon = plan.as_ref().map_or(u64::MAX, |plan| plan.horizon);
             let outcome = match plan {
@@ -228,7 +188,6 @@ impl Document {
         side_by_side(needs.len(), |share| work(&needs[share])).into_iter().flatten().collect()
     }
 
-    /// Finds out again what the needs lack that have changed, or whose market has. Returns how much work that was.
     fn settle(&mut self, for_diff: bool) -> usize {
         let changed = self.demand.changed();
         let reach = (!changed.is_empty()).then(|| self.market.reach_of(&changed));
@@ -243,7 +202,6 @@ impl Document {
         open.len() + changed.len()
     }
 
-    /// What the needs lacked when they were last settled.
     pub fn gaps(&self, shown: usize, each: usize) -> Gaps {
         let needs = || {
             let is_there = |need: &usize| self.retracted[self.demand.number(*need) as usize] == 0;
@@ -281,7 +239,6 @@ impl Document {
         Gaps { missing_count, missing, too_dear_count: dear.len(), too_dear }
     }
 
-    /// What the statements of a `diff` change for the needs.
     pub fn changed(&self) -> Vec<Changed> {
         let cost = |products: &[u32]| products.iter().map(|product| self.cost(*product)).sum::<u64>();
         let met = |outcome: &Option<Outcome>| match outcome {
@@ -308,7 +265,6 @@ impl Document {
         self.before.iter().filter_map(change).collect()
     }
 
-    /// The cost of a product, even if it is retracted.
     fn cost(&self, product: u32) -> u64 {
         self.product(product, |s| s.cost).flatten().unwrap_or(0)
     }
@@ -318,8 +274,6 @@ impl Document {
         Some(look(&self.indexed(at as u32, &self.text.line(at).ok()?)?))
     }
 
-    /// For each thing in a line that nobody spoke of before: the things that others call by some of its words, or by
-    /// more. Who gives `german-translation` doesn't meet who wants `german`.
     pub fn misnamed(&self, line: &str) -> Vec<(String, Vec<String>)> {
         let Ok(Some(statement)) = parse_line(line) else { return Vec::new() };
         let words = |name: &str| -> BTreeSet<String> { name.split(['-', '.']).map(str::to_lowercase).collect() };
@@ -335,8 +289,6 @@ impl Document {
         new.map(like).filter(|(_, others): &(_, Vec<_>)| !others.is_empty()).collect()
     }
 
-    /// The needs of somebody, the last one first: all that could be met when they were last settled, or so many
-    /// of the others.
     pub fn needs_of(&self, who: &str, met: bool, most: usize) -> impl Iterator<Item = String> {
         let wanted = move |need: &usize| self.demand.is_solved(*need) == met;
         let name = move |need| {
@@ -346,7 +298,6 @@ impl Document {
         self.demand.of(who).filter(wanted).filter_map(name).take(most)
     }
 
-    /// Takes in, or takes back, what a statement says of products.
     fn judge(&mut self, statement: &Statement, at: u32, take_back: bool) {
         let good = match statement.kind {
             "evidence" if statement.level >= EVIDENCE_RANK as usize => true,
@@ -363,24 +314,19 @@ impl Document {
         }
     }
 
-    /// Does somebody speak for this product, or against it?
     pub fn says(&self, who: &str, product: &str) -> Option<bool> {
         self.market.says(who, self.market.product(self.get(product, |_, at| at)?))
     }
 
-    /// How many people speak against this product.
     pub fn against(&self, product: &str) -> u32 {
         self.get(product, |_, at| at).map_or(0, |at| self.market.people(self.market.product(at))[0])
     }
 
-    /// The products that meet a need, or else the things that nobody makes.
     pub fn plan(&self, need: &Statement) -> Result<Plan, Vec<String>> {
         let is_liked = |product| need.liked.is_none_or(|least| self.said(product) >= least as i64);
         self.market.plan(&self.text, need, is_liked)
     }
 
-    /// How liked a product is: what `praise` says, or else how many more people speak for it than against it. It can stop to
-    /// count when it has `enough`.
     pub fn score(&self, product: u32, enough: i64, praise: impl Fn(&Statement, i64) -> Option<i64>) -> i64 {
         self.product(product, |s| praise(s, enough)).flatten().unwrap_or_else(|| self.said(product))
     }
@@ -390,8 +336,6 @@ impl Document {
         for_it - against
     }
 
-    /// The same, with only some of the products, and with other praise. What is known of each product is kept for the next
-    /// needs of the same person.
     pub fn plan_with(
         &self,
         need: &Statement,
@@ -424,7 +368,6 @@ impl Document {
         let buyer = crate::demand::hash(need.by) as u16;
         let price = |p| {
             let listed = self.market.cost(p);
-            // Free and buyer-owned products do not create a paid offer.
             if listed > 0
                 && listed < u64::from(minimum)
                 && (!self.market.seller_matches(p, buyer) || self.product(p, |s| s.by != need.by) == Some(true))
@@ -437,7 +380,6 @@ impl Document {
         self.market.plan_priced(&self.text, need, takes, price, Some(buyer))
     }
 
-    /// What a line says, if it can be the next one.
     fn parse<'a>(&self, line: &'a str) -> Result<Option<Statement<'a>>, String> {
         let Some(statement) = parse_line(line)? else { return Ok(None) };
         for name in statement.from.iter().chain(&statement.about) {
@@ -565,7 +507,6 @@ impl lines::Document for Document {
     }
 }
 
-/// Does work on so many things in shares, on all cores. The results are in order.
 fn side_by_side<T: Send>(count: usize, work: impl Fn(Range<usize>) -> T + Sync) -> Vec<T> {
     let workers = thread::available_parallelism().map_or(1, |n| n.get());
     let share = count.div_ceil(workers).max(1);
@@ -596,12 +537,10 @@ fn parse_line(line: &str) -> Result<Option<Statement<'_>>, String> {
     if kind != "retract" && !KINDS.contains(&kind) {
         return Err(format!("no kind {kind}: use {} or retract", KINDS.join(", ")));
     }
-    // (what is bought has the name of the need and of the product in it, and what is said of it has that one)
     let most = if ["need", "product"].contains(&kind) { NAME } else { LONG_NAME };
     let name = events::name(words.next().ok_or("a name is missing")?, most)?;
     let mut statement = Statement { kind, name, text, ..Statement::default() };
     let mut section = "";
-    // (as in `deals`, what follows a `#` is for whoever reads it)
     for word in words.take_while(|word| !word.starts_with('#')) {
         if ["by", "from", "about", "has", "wants", "takes", "gives"].contains(&word) {
             section = word;
@@ -638,7 +577,6 @@ fn parse_line(line: &str) -> Result<Option<Statement<'_>>, String> {
             }
         }
     }
-    // Who says a thing twice has said it once.
     let Statement { has, wants, takes, gives, .. } = &mut statement;
     for things in [has, wants, takes, gives].into_iter().filter(|things| things.len() > 1) {
         let mut known = HashSet::new();
@@ -651,7 +589,6 @@ fn parse_line(line: &str) -> Result<Option<Statement<'_>>, String> {
 }
 
 fn number(digits: &str) -> Result<u64, String> {
-    // (small enough that sums of costs can't overflow)
     digits.parse().ok().filter(|n| *n <= 1_000_000_000).ok_or(format!("{digits} isn't a whole number up to 1000000000"))
 }
 
