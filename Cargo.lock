@@ -174,7 +174,7 @@ checksum = "64cd1e32ddd350061ae6edb1b082d7c54915b5c672c389143b9a63403a109f24"
 [[package]]
 name = "formal"
 version = "0.1.0"
-source = "git+https://github.com/kimjooyoon/formal#9dcc02612b6502567c078f7d24992fd37fdc212e"
+source = "git+https://github.com/kimjooyoon/formal#42f2eb582df67c3d0734fa04f156cfb5d69f9930"
 dependencies = [
  "serde",
  "serde_json",
@@ -204,7 +204,7 @@ checksum = "65cd87c9a6d60536580b316ad985726104730a5151c99845f2490428ef91240a"
 [[package]]
 name = "lines"
 version = "0.1.0"
-source = "git+https://github.com/kimjooyoon/lines#bbf585770f220489c0755f176d86993f14f79606"
+source = "git+https://github.com/kimjooyoon/lines#70cfc9ab27f8c907a4dc26bd651c3dd7b151b278"
 dependencies = [
  "bytemuck",
  "compact_str",
