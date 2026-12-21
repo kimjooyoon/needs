@@ -388,7 +388,7 @@ impl Market {
             } else if known.len() > 2 && known.iter().any(|g| best[g].0 == 0) {
                 let (free, paid): (Vec<_>, Vec<_>) = known.iter().copied().partition(|g| best[g].0 == 0);
                 if paid.len() > 1
-                    && let Some((total, plan)) = self.shared_plan(need, &paid, budget, takes, &price)
+                    && let Some((total, plan)) = self.shared_plan(need, &paid, budget, &takes, &price)
                 {
                     cost = total;
                     order = self.order(&best, &free);
@@ -408,9 +408,43 @@ impl Market {
                 cost = order.iter().copied().map(&price).sum();
             }
         }
+        if known.len() > 1 && order.len() > 1 && cost > 0 && need.budget.is_none_or(|limit| cost <= limit) {
+            horizon = horizon.max(cost - 1);
+            if let Some((total, p)) = self.cheaper_bundle(&known, cost, &price, fits) {
+                cost = total;
+                order.clear();
+                order.push(p);
+            }
+        }
         let second = |line: String| line.split_whitespace().nth(1).map(str::to_string);
         let name = |product: &u32| text.line(self.line(*product)).ok().and_then(second).unwrap_or_default();
         Ok(Plan { steps: order.iter().map(name).collect(), products: order, cost, horizon })
+    }
+
+    fn cheaper_bundle(
+        &self,
+        goals: &[u32],
+        limit: u64,
+        charge: impl Fn(u32) -> u64,
+        fits: impl Fn(u32) -> bool,
+    ) -> Option<(u64, u32)> {
+        let anchor = goals.iter().map(|&g| self.ends[g as usize]).max_by_key(|t| t.bound)?;
+        if u64::from(anchor.bound) >= limit {
+            return None;
+        }
+        self.linked(anchor.given)
+            .filter_map(|p| {
+                if !self.takes(p).is_empty() || self.gives(p).len() < 2 {
+                    return None;
+                }
+                let cost = charge(p);
+                if cost >= limit {
+                    return None;
+                }
+                let gives = self.links.slice(self.gives(p));
+                (goals.iter().all(|g| gives.iter().any(|link| link.thing == *g)) && fits(p)).then_some((cost, p))
+            })
+            .min()
     }
 
     fn prune(&self, order: &mut Vec<u32>, goals: &[u32]) {

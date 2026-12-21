@@ -671,15 +671,17 @@ fn outstanding_orders_use_the_remaining_budget_and_unique_inputs() {
         offers(&doc, "n", &held, &Known::default(), |_| true, |_, _| None)
     };
     for inputs in [&[][..], &["a"][..], &["a", "b", "a"][..]] {
-        for budget in [80, 99] {
+        for budget in [80, 99, 100] {
             let lines = quote(budget, 20, inputs).unwrap();
             assert_eq!(&lines[1..], ["offer n.both ann 60 cy"]);
         }
-        assert_eq!(quote(100, 20, inputs).unwrap().len(), 3);
         assert!(quote(79, 20, inputs).unwrap_err().contains("ann has 79"));
         assert!(quote(19, 20, inputs).is_err());
     }
-    assert_eq!(&quote(100, 20, &["a"]).unwrap()[1..], ["offer n.l ann 40 bob", "offer n.r ann 40 eve"]);
+    let doc = parse(&format!("{products}need n by ann wants a b z cost<=100\n")).unwrap();
+    let held = Held { gives: vec!["z".into()], takes: vec!["a".into()], cost: 20 };
+    let separate = offers(&doc, "n", &held, &Known::default(), |p| p.name != "both", |_, _| None).unwrap();
+    assert_eq!(&separate[1..], ["offer n.l ann 40 bob", "offer n.r ann 40 eve"]);
     assert!(quote(80, u64::MAX, &[]).is_err());
 }
 
@@ -955,4 +957,48 @@ fn surplus_output_before_a_tied_goal_still_checks_the_rejected_seller() {
         .unwrap();
     assert_eq!(checked.into_inner(), ["wide", "next"]);
     assert_eq!(plan.steps, ["next"]);
+}
+
+#[test]
+fn cheaper_bundle_inside_budget_reopens_demand_and_obeys_filters() {
+    let base =
+        "product one by bob gives a cost=4\nproduct two by eve gives b cost=4\nneed n by ann wants a b cost<=8\n";
+    let bundle = "product both by cy gives a b cost=6\n";
+    let check = |extra: &str, allowed: bool| {
+        let doc = parse(&format!("{base}{extra}")).unwrap();
+        doc.get("n", |need, _| {
+            doc.plan_with(need, &Known::default(), |p| allowed || p.name != "both", |_, _| None).unwrap()
+        })
+        .unwrap()
+    };
+    assert_eq!(check(bundle, true).steps, ["both"]);
+    assert_eq!(check(bundle, false).cost, 8);
+    assert_eq!(check("product both by cy gives a b cost=8\n", true).steps, ["two", "one"]);
+    assert_eq!(check("product both by cy takes secret gives a b cost=6\n", true).cost, 8);
+    assert_eq!(check(&format!("{bundle}retract both by cy\n"), true).cost, 8);
+    let path = std::env::temp_dir().join(format!("needs-affordable-{}", std::process::id()));
+    std::fs::write(&path, base).unwrap();
+    let mut store = Store::with_keys(path.to_str().unwrap(), "none".into());
+    let changed: Document = store.suppose("diff", bundle).unwrap();
+    assert_eq!(changed.changed()[0].met, [Some(8), Some(6)]);
+    std::fs::remove_file(path).unwrap();
+}
+
+#[test]
+fn whole_bundle_beats_ten_items_without_lowering_the_budget() {
+    let mut text = String::new();
+    let goals = (0..10).map(|i| format!("g{i}")).collect::<Vec<_>>();
+    for goal in &goals {
+        text += &format!("product unit{goal} by bob gives {goal} cost=2\n");
+    }
+    let all = goals.join(" ");
+    text += &format!(
+        "product best by bob gives {all} cost=15\nproduct newer by cy gives {all} cost=16\nproduct partial by cy gives {} other cost=14\n",
+        goals[..9].join(" ")
+    );
+    for limit in ["", " cost<=20", " cost<=25"] {
+        let doc = parse(&format!("{text}need n by ann wants {all}{limit}\n")).unwrap();
+        let plan = doc.get("n", |need, _| doc.plan(need).unwrap()).unwrap();
+        assert_eq!((plan.cost, plan.steps), (15, vec!["best".to_owned()]));
+    }
 }
