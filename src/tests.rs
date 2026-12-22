@@ -1229,6 +1229,9 @@ fn the_search_for_a_budget_takes_the_cheapest_and_ends() {
         assert!(start.elapsed().as_secs() < 5);
         let all = format!("product all by cy gives {}cost={budget}\n", goals(count));
         assert_eq!(find(&format!("{text}{all}{need}")).cost, budget);
+        let rest = all.replace("gives g0 ", "gives ");
+        let plan = find(&format!("{text}{rest}product gift by cy gives g0\n{need}"));
+        assert_eq!((plan.cost, plan.steps.concat()), (budget, "giftall".into()));
     }
 }
 
@@ -1321,6 +1324,12 @@ fn the_search_for_a_budget_looks_no_further_than_it_must() {
             &format!("product p{i} by cy takes h{} gives g{a} g{b} h{} cost={}\n", c % 4, c % 4 + 1, 2 + dice.roll(5));
     }
     let wants: String = (0..20).map(|i| format!("g{i} ")).collect();
+    let mut knot = singles(6);
+    for i in 0..18 {
+        let [a, b, c] = [(); 3].map(|()| dice.roll(6));
+        knot += &format!("product p{i} by cy takes g{c} gives g{a} g{b} cost={}\n", 1 + dice.roll(3));
+    }
+    assert_eq!(looks(&(knot + "need n by ann wants g0 g1 g2 g3 g4 g5 cost<=20\n")), (9, 2518));
     for (budget, cost, looked) in [(25, 75, 0), (30, 75, 6169), (35, 34, 32699), (40, 34, 32746)] {
         assert_eq!(looks(&format!("{text}need n by ann wants {wants}cost<={budget}\n")), (cost, looked), "{budget}");
     }
@@ -1607,7 +1616,7 @@ fn buyers_round(_: u64, dice: &mut Dice) -> [u64; 16] {
     let worth: Vec<[u64; 3]> = (0..BUYERS).map(|_| [(); 3].map(|()| 1 + dice.roll(20))).collect();
     let mut ranked: Vec<u64> = (0..BUYERS).collect();
     ranked.sort_by_key(|&buyer| worth[buyer as usize].iter().max());
-    for (kind, counts) in counts.chunks_exact_mut(5).enumerate() {
+    for (kind, counts) in counts.as_chunks_mut::<5>().0.iter_mut().enumerate() {
         for buyer in 0..BUYERS {
             let rank = ranked.iter().position(|&b| b == buyer).unwrap() as u64;
             let budget = 3 * [rank, dice.roll(BUYERS), BUYERS - 1 - rank][kind];
@@ -1649,7 +1658,7 @@ const BUYERS_ROUNDS: u64 = 2_000;
 fn what_is_offered_fits_the_budget_however_it_goes_with_the_worth() {
     let counts = rounds(BUYERS_ROUNDS, buyers_round);
     let all = BUYERS_ROUNDS * BUYERS;
-    for kind in counts.chunks_exact(5) {
+    for kind in counts.as_chunks::<5>().0 {
         assert!(0 < kind[1] && kind[1] < kind[0] && kind[0] < all && kind[2] == 0 && kind[3] >= kind[4], "{counts:?}");
     }
     assert!(counts[15] > 1000, "{counts:?}");
@@ -1660,8 +1669,8 @@ fn what_is_offered_fits_the_budget_however_it_goes_with_the_worth() {
 fn the_budgets_that_buyers_can_use() {
     let counts = rounds(BUYERS_ROUNDS, buyers_round);
     let all = BUYERS_ROUNDS * BUYERS;
-    for (name, kind) in ["along", "apart", "against"].into_iter().zip(counts.chunks_exact(5)) {
-        let [feasible, first, lost, paid, least] = kind.try_into().unwrap();
+    for (name, kind) in ["along", "apart", "against"].into_iter().zip(counts.as_chunks::<5>().0) {
+        let [feasible, first, lost, paid, least] = *kind;
         println!(
             "answered {name}: of {all} buyers can buy, can buy what they want most, lose worth = {feasible}, {first}, {lost}"
         );
