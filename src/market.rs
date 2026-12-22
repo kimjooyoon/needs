@@ -74,6 +74,8 @@ pub struct Plan {
     pub cost: u64,
     pub horizon: u64,
     pub(crate) stable_from: Option<u64>,
+    #[cfg(test)]
+    pub looks: usize,
 }
 
 type Best = HashMap<u32, (u64, Option<u32>)>;
@@ -192,6 +194,7 @@ impl Walk<'_> {
 }
 
 const LOOKS: usize = 1 << 16;
+const PARTS: u64 = 5040;
 
 #[cfg(test)]
 pub static LOOKED: [std::sync::atomic::AtomicUsize; 2] = [const { std::sync::atomic::AtomicUsize::new(0) }; 2];
@@ -205,9 +208,12 @@ struct Offer {
 
 struct Fit {
     offers: Vec<Offer>,
-    floor: Vec<[u64; 2]>,
+    givers: Vec<Vec<usize>>,
+    shares: Vec<u64>,
+    widest: u64,
     looks: usize,
     chosen: Vec<usize>,
+    tried: Vec<bool>,
     under: u64,
     found: Option<(u64, Vec<u32>)>,
 }
@@ -221,19 +227,27 @@ fn bits(mut mask: u128) -> impl Iterator<Item = usize> {
 }
 
 impl Fit {
-    fn set_floor(&mut self) {
-        let mut is_new = true;
-        while std::mem::take(&mut is_new) {
-            for offer in &self.offers {
-                let inputs = bits(offer.takes).map(|thing| self.floor[thing][0]).max().unwrap_or(0);
-                let cost = offer.cost.saturating_add(inputs);
-                for thing in bits(offer.gives) {
-                    let [all, last] = &mut self.floor[thing];
-                    is_new |= cost < *all;
-                    (*all, *last) = (cost.min(*all), offer.cost.min(*last));
-                }
-            }
+    fn new(offers: Vec<Offer>, things: usize, budget: u64) -> Self {
+        let mut givers = vec![Vec::new(); things];
+        for (at, offer) in offers.iter().enumerate() {
+            bits(offer.gives).for_each(|thing| givers[thing].push(at));
         }
+        Fit {
+            givers,
+            shares: vec![0; things],
+            widest: offers.iter().map(|offer| offer.gives.count_ones()).max().unwrap_or(1).into(),
+            looks: LOOKS,
+            chosen: Vec::new(),
+            tried: vec![false; offers.len()],
+            under: (budget + 1) * PARTS,
+            found: None,
+            offers,
+        }
+    }
+
+    fn look(&mut self) -> bool {
+        self.looks = self.looks.saturating_sub(1);
+        self.looks > 0
     }
 
     fn run(&self) -> (Vec<u32>, u128) {
@@ -255,34 +269,74 @@ impl Fit {
         }
     }
 
+    fn share(&mut self, thing: usize, pending: u128) -> u64 {
+        let mut share = u64::MAX;
+        for i in 0..self.givers[thing].len() {
+            let at = self.givers[thing][i];
+            let Offer { cost, gives, .. } = self.offers[at];
+            if cost / self.widest >= share || !self.look() {
+                break;
+            }
+            if !self.tried[at] {
+                share = share.min(cost / u64::from((gives & pending).count_ones()));
+            }
+        }
+        share
+    }
+
     fn step(&mut self, needed: u128, made: u128, cost: u64) {
-        let least = |thing: usize| self.floor[thing][0].max(self.floor[thing][1].saturating_add(cost));
-        let targets = if let Some(thing) = bits(needed & !made).max_by_key(|&thing| least(thing)) {
-            if least(thing) >= self.under {
+        let pending = needed & !made;
+        let (mut targets, mut least, mut few) = (0u128, cost, u64::MAX);
+        for thing in bits(pending) {
+            let share = self.share(thing, pending);
+            least = least.saturating_add(share);
+            if least >= self.under {
                 return;
             }
-            1 << thing
-        } else {
+            self.shares[thing] = share;
+            let effort = share.saturating_mul(self.givers[thing].len() as u64);
+            if effort < few {
+                (targets, few) = (1 << thing, effort);
+            }
+        }
+        if pending == 0 {
             let (order, owned) = self.run();
             if order.len() == self.chosen.len() {
                 self.under = cost;
-                self.found = Some((cost, order));
+                self.found = Some((cost / PARTS, order));
                 return;
             }
-            needed & !owned
-        };
-        for at in 0..self.offers.len() {
-            self.looks = self.looks.saturating_sub(1);
+            targets = needed & !owned;
+        }
+        let mut next = Vec::new();
+        for thing in bits(targets) {
+            for i in 0..self.givers[thing].len() {
+                let at = self.givers[thing][i];
+                let offer = &self.offers[at];
+                if cost + offer.cost >= self.under {
+                    break;
+                }
+                let spared: u64 = bits(offer.gives & pending).map(|thing| self.shares[thing]).sum();
+                if !self.tried[at] && least + offer.cost - spared < self.under {
+                    next.push((least + offer.cost - spared, at));
+                }
+                if !self.look() {
+                    return;
+                }
+            }
+        }
+        next.sort_unstable();
+        next.dedup();
+        for &(least, at) in &next {
             let Offer { cost: more, takes, gives, .. } = self.offers[at];
-            if self.looks == 0 || cost.saturating_add(more) >= self.under {
-                return;
-            }
-            if gives & targets != 0 && !self.chosen.contains(&at) {
+            if least < self.under && self.looks > 0 {
+                self.tried[at] = true;
                 self.chosen.push(at);
                 self.step(needed | takes, made | gives, cost + more);
                 self.chosen.pop();
             }
         }
+        next.into_iter().for_each(|(_, at)| self.tried[at] = false);
     }
 }
 
@@ -550,35 +604,32 @@ impl Market {
         let mut order = self.order(&best, &known);
         let mut cost = order.iter().copied().map(&price).sum();
         let stable_from = need.budget.is_none_or(|limit| cost <= limit).then_some(cost);
+        #[cfg(test)]
+        let mut looks = 0;
         if let Some(budget) = need.budget.filter(|budget| cost > *budget) {
             horizon = horizon.max(budget);
             let is_direct = known.iter().all(|&goal| self.ends[goal as usize].first != NONE);
             let sellers = |thing: u32| self.linked(self.ends[thing as usize].given);
             let is_alone = |goal: &u32| sellers(*goal).all(|p| self.gives(p).len() == 1);
             let is_least = is_direct && (known.len() == 1 || known.iter().all(is_alone));
-            if !is_least
-                && known.len() > 1
-                && let Some((price, plan)) = self.shared_plan(need, &known, budget, &takes, &price)
-            {
-                cost = price;
-                order = plan;
-            } else if !is_least && known.len() > 2 && known.iter().any(|g| best[g].0 == 0) {
-                let (free, paid): (Vec<_>, Vec<_>) = known.iter().copied().partition(|g| best[g].0 == 0);
-                if paid.len() > 1
-                    && let Some((total, plan)) = self.shared_plan(need, &paid, budget, &takes, &price)
+            if !is_least {
+                let (mut found, left) = self.fit(need, &known, budget, &takes, &price);
+                #[cfg(test)]
                 {
-                    cost = total;
-                    order = self.order(&best, &free);
-                    for p in plan {
-                        if !order.contains(&p) {
-                            order.push(p);
-                        }
-                    }
+                    looks = LOOKS - left;
+                    LOOKED[0].fetch_add(looks, std::sync::atomic::Ordering::Relaxed);
+                    LOOKED[1].fetch_add(usize::from(left == 0), std::sync::atomic::Ordering::Relaxed);
                 }
-            }
-            if cost > budget && !is_least {
-                let (found, is_sure) = self.fit(need, &known, budget, &takes, &price);
-                if found.is_some() || !is_sure {
+                if found.is_none() && left == 0 {
+                    found = self.shared_plan(need, &known, budget, &takes, &price).or_else(|| {
+                        let (mut order, paid): (Vec<_>, Vec<_>) = known.iter().partition(|g| best[g].0 == 0);
+                        let (total, plan) = self.shared_plan(need, &paid, budget, &takes, &price)?;
+                        order = self.order(&best, &order);
+                        order.extend(plan.into_iter().filter(|p| !order.contains(p)).collect::<Vec<_>>());
+                        Some((total, order))
+                    });
+                }
+                if found.is_some() || left == 0 {
                     horizon = u64::MAX;
                 }
                 if let Some((total, plan)) = found {
@@ -605,7 +656,15 @@ impl Market {
         }
         let second = |line: String| line.split_whitespace().nth(1).map(str::to_string);
         let name = |product: &u32| text.line(self.line(*product)).ok().and_then(second).unwrap_or_default();
-        Ok(Plan { steps: order.iter().map(name).collect(), products: order, cost, horizon, stable_from })
+        Ok(Plan {
+            steps: order.iter().map(name).collect(),
+            products: order,
+            cost,
+            horizon,
+            stable_from,
+            #[cfg(test)]
+            looks,
+        })
     }
 
     fn cheaper_bundle(
@@ -781,8 +840,27 @@ impl Market {
         budget: u64,
         takes: impl Fn(u32) -> bool,
         charge: impl Fn(u32) -> u64,
-    ) -> (Option<(u64, Vec<u32>)>, bool) {
+    ) -> (Option<(u64, Vec<u32>)>, usize) {
         let held: HashSet<_> = need.has.iter().filter_map(|thing| self.find(thing)).collect();
+        let mut goals = goals.to_vec();
+        goals.sort_unstable();
+        goals.dedup();
+        let links = |range| self.links.slice(range).iter().map(|link| link.thing);
+        let sellers = |thing: u32| {
+            let priced = self.linked(self.ends[thing as usize].given).map(|p| (charge(p), p));
+            priced.filter(|&(cost, _)| cost <= budget)
+        };
+        let is_usable = |p| self.fits(p, need) && takes(p);
+        let wanted = |p| links(self.gives(p)).filter_map(|thing| goals.binary_search(&thing).ok());
+        let share = |&goal: &u32| {
+            sellers(goal).fold(u64::MAX, |least, (cost, p)| {
+                let share = cost * PARTS / wanted(p).count() as u64;
+                if share < least && is_usable(p) { share } else { least }
+            })
+        };
+        let shares: Vec<_> = goals.iter().map(share).collect();
+        let least = shares.iter().fold(0, |all: u64, share| all.saturating_add(*share));
+        let Some(spare) = (budget * PARTS).checked_sub(least) else { return (None, LOOKS) };
         let mut queue: BinaryHeap<_> = goals.iter().map(|&goal| Reverse((0, goal))).collect();
         let (mut places, mut usable) = (Vec::new(), Vec::new());
         while let Some(Reverse((spent, thing))) = queue.pop() {
@@ -790,15 +868,15 @@ impl Market {
                 continue;
             }
             if places.len() == u128::BITS as usize {
-                return (None, false);
+                return (None, 0);
             }
             places.push(thing);
-            for product in self.linked(self.ends[thing as usize].given) {
-                let cost = charge(product);
-                let total = cost.saturating_add(spent);
-                if total <= budget && self.fits(product, need) && takes(product) {
-                    usable.push((cost, product));
-                    queue.extend(self.links.slice(self.takes(product)).iter().map(|link| Reverse((total, link.thing))));
+            for (cost, product) in sellers(thing) {
+                let spared: u64 = wanted(product).map(|at| shares[at]).sum();
+                let extra = (spent + cost * PARTS).saturating_sub(spared);
+                if extra <= spare && is_usable(product) {
+                    usable.push((cost * PARTS, product));
+                    queue.extend(links(self.takes(product)).map(|thing| Reverse((extra, thing))));
                 }
             }
         }
@@ -807,7 +885,6 @@ impl Market {
                 .filter_map(|thing| places.iter().position(|place| *place == thing))
                 .fold(0, |all, at| all | 1u128 << at)
         };
-        let links = |range| self.links.slice(range).iter().map(|link| link.thing);
         let offer = |(cost, product)| {
             let (takes, gives) = (mask(&mut links(self.takes(product))), mask(&mut links(self.gives(product))));
             Offer { cost, product, takes, gives }
@@ -816,21 +893,9 @@ impl Market {
         offers.sort_unstable_by_key(|o| (o.takes, o.gives, o.cost, o.product));
         offers.dedup_by_key(|o| (o.takes, o.gives));
         offers.sort_unstable_by_key(|o| (o.cost, o.product));
-        let mut fit = Fit {
-            offers,
-            floor: vec![[u64::MAX; 2]; places.len()],
-            looks: LOOKS,
-            chosen: Vec::new(),
-            under: budget.saturating_add(1),
-            found: None,
-        };
-        fit.set_floor();
+        let mut fit = Fit::new(offers, places.len(), budget);
         fit.step(mask(&mut goals.iter().copied()), 0, 0);
-        #[cfg(test)]
-        for (count, more) in LOOKED.iter().zip([LOOKS - fit.looks, usize::from(fit.looks == 0)]) {
-            count.fetch_add(more, std::sync::atomic::Ordering::Relaxed);
-        }
-        (fit.found, fit.looks > 0)
+        (fit.found, fit.looks)
     }
 
     fn direct(

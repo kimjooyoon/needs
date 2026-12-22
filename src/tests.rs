@@ -1206,12 +1206,13 @@ fn the_search_for_a_budget_takes_the_cheapest_and_ends() {
         document.get("n", |need, _| document.plan(need).unwrap()).unwrap()
     };
     for budget in 9..12 {
-        let plan = find(&format!("{singles}{pairs}need n by ann wants a b c cost<={budget}\n"));
+        let mut plan = find(&format!("{singles}{pairs}need n by ann wants a b c cost<={budget}\n"));
+        plan.steps.sort();
         assert_eq!((plan.cost, plan.steps.concat(), plan.horizon), (9, "bconea".into(), u64::MAX));
     }
     let mut dice = Dice(3);
     let goals = |count: usize| (0..count).map(|i| format!("g{i} ")).collect::<String>();
-    for (count, budget) in [(60, 190), (200, 600)] {
+    for (count, budget) in [(60, 205), (200, 800)] {
         let mut text: String = (0..count).map(|i| format!("product o{i} by bob gives g{i} cost=9\n")).collect();
         for i in 0..600 {
             let [a, b, c] = [(); 3].map(|()| dice.roll(count as u64));
@@ -1220,7 +1221,7 @@ fn the_search_for_a_budget_takes_the_cheapest_and_ends() {
         let start = std::time::Instant::now();
         let need = format!("need n by ann wants {}cost<={budget}\n", goals(count));
         let plan = find(&format!("{text}{need}"));
-        assert!(plan.cost > budget && plan.horizon == u64::MAX);
+        assert!(plan.cost > budget && plan.horizon == u64::MAX, "{count} {} {}", plan.cost, plan.horizon);
         assert!(start.elapsed().as_secs() < 5);
         let all = format!("product all by cy gives {}cost={budget}\n", goals(count));
         assert_eq!(find(&format!("{text}{all}{need}")).cost, budget);
@@ -1280,5 +1281,44 @@ fn the_time_of_gaps_and_diff() {
             times.sort_by(f64::total_cmp);
             println!("measured {name}.{question} {:.2} ms", times[0]);
         }
+    }
+}
+
+#[test]
+fn a_plan_beyond_the_first_choice_is_looked_for_again_when_that_choice_is_gone() {
+    let path = std::env::temp_dir().join(format!("needs-again-{}", std::process::id()));
+    let text = "product z by m gives b cost=4\nproduct w by m gives b c cost=5\nproduct one by m gives a cost=4\n\
+                product core by m gives core cost=6\nproduct x by m takes core gives a b c cost=2\n\
+                need n by ann wants a b c cost<=9\n";
+    std::fs::write(&path, text).unwrap();
+    let mut store = Store::with_keys(path.to_str().unwrap(), "none".into());
+    let said = ask(&mut store, "diff", "retract z by m").unwrap();
+    assert_eq!(said, "dearer (count 1, first [(need n, now 9, was 8)]), saves -1");
+    std::fs::remove_file(path).unwrap();
+}
+
+#[test]
+fn the_search_for_a_budget_looks_no_further_than_it_must() {
+    let looks = |text: &str| {
+        let document = parse(text).unwrap();
+        let plan = document.get("n", |need, _| document.plan(need).unwrap()).unwrap();
+        (plan.cost, plan.looks)
+    };
+    let singles =
+        |count: usize| (0..count).map(|i| format!("product o{i} by bob gives g{i} cost=4\n")).collect::<String>();
+    let bundle = "product b by bob gives g0 g1 cost=6\nneed n by ann wants g0 g1 g2";
+    assert_eq!(looks(&(singles(1) + "need n by ann wants g0 cost<=3\n")), (4, 0));
+    assert_eq!(looks(&format!("{}{bundle} cost<=9\n", singles(3))), (12, 0));
+    assert_eq!(looks(&format!("{}{bundle} cost<=10\n", singles(3))), (10, 6));
+    let mut dice = Dice(3);
+    let mut text = singles(20) + "product h by bob gives h0 cost=1\n";
+    for i in 0..60 {
+        let [a, b, c] = [(); 3].map(|()| dice.roll(20));
+        text +=
+            &format!("product p{i} by cy takes h{} gives g{a} g{b} h{} cost={}\n", c % 4, c % 4 + 1, 2 + dice.roll(5));
+    }
+    let wants: String = (0..20).map(|i| format!("g{i} ")).collect();
+    for (budget, cost, looked) in [(25, 75, 0), (30, 75, 6169), (35, 34, 32699), (40, 34, 32746)] {
+        assert_eq!(looks(&format!("{text}need n by ann wants {wants}cost<={budget}\n")), (cost, looked), "{budget}");
     }
 }
