@@ -204,7 +204,7 @@ checksum = "65cd87c9a6d60536580b316ad985726104730a5151c99845f2490428ef91240a"
 [[package]]
 name = "lines"
 version = "0.1.0"
-source = "git+https://github.com/kimjooyoon/lines#1f59c53cbe56b732d21c142c14707140cd50b499"
+source = "git+https://github.com/kimjooyoon/lines#1b185458517befbdf60b9cc378c5c597803af4f5"
 dependencies = [
  "bytemuck",
  "compact_str",
@@ -215,6 +215,8 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2",
+ "subtle",
+ "zeroize",
 ]
 
 [[package]]
