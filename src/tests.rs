@@ -543,12 +543,14 @@ retract old by joe
         (
             "why",
             "h",
-            "comes_from [by kind level name text wants: joe need claimed one - [y]; joe goal claimed g \"Read PDF files\" -], statement (by joe, kind goal, level claimed, name h)",
+            "comes_from [budget by kind level name text wants: 8 joe need claimed one - [y]; - joe goal claimed g \"Read PDF files\" -], statement (by joe, kind goal, level claimed, name h)",
         ),
         (
             "why",
             "two",
-            &format!("said_about_it [({g})], statement (by joe, kind need, level claimed, name two, wants [y])"),
+            &format!(
+                "said_about_it [({g})], statement (budget 7, by joe, kind need, level claimed, name two, wants [y])"
+            ),
         ),
         ("find", "joe pdf", &format!("count 1, found [({g})]")),
         ("find", "nosuch", "count 0"),
@@ -1321,4 +1323,63 @@ fn the_search_for_a_budget_looks_no_further_than_it_must() {
     for (budget, cost, looked) in [(25, 75, 0), (30, 75, 6169), (35, 34, 32699), (40, 34, 32746)] {
         assert_eq!(looks(&format!("{text}need n by ann wants {wants}cost<={budget}\n")), (cost, looked), "{budget}");
     }
+}
+
+#[test]
+fn budget_reputation_and_period_are_shown_and_found_as_fields() {
+    let path = std::env::temp_dir().join(format!("needs-fields-{}", std::process::id()));
+    let mut text = String::new();
+    for i in 0..8 {
+        let field = |bit: usize, field: &'static str| if i >> bit & 1 == 1 { field } else { "" };
+        text += &format!(
+            "need n{i} by ann wants a {} {} {}\n",
+            field(0, "cost<=4"),
+            field(1, "liked=1"),
+            field(2, "every=7")
+        );
+    }
+    text += "need slow by bob wants a cost<=40 liked=10 every=70\nneed zero by bob wants a cost<=0 liked=0\n\
+             need said by bob wants a \"every=7 @every=7 liked=1\"\nneed led by bob wants a every=07\n\
+             product p by bob gives a cost=4\nneed gone by bob wants a every=9\nretract gone by bob\n";
+    std::fs::write(&path, text).unwrap();
+    let mut store = Store::with_keys(path.to_str().unwrap(), "none".into());
+    let mut ask = |question, argument: &str| ask(&mut store, question, argument);
+    for i in 0..8 {
+        let field = |bit: usize, field: &'static str| if i >> bit & 1 == 1 { field } else { "" };
+        let shown = |before: &str| {
+            format!(
+                "{before}{}by ann, {}kind need, level claimed, {}name n{i}, wants [a]",
+                field(0, "budget 4, "),
+                field(2, "every 7, "),
+                field(1, "liked 1, ")
+            )
+        };
+        assert_eq!(ask("why", &format!("n{i}")).unwrap(), format!("statement ({})", shown("")));
+        assert_eq!(ask("find", &format!("n{i} ann")).unwrap(), format!("count 1, found [({})]", shown("")));
+    }
+    assert!(ask("why", "zero").unwrap().contains("budget 0, by bob, kind need, level claimed, liked 0,"));
+    for (words, count) in [
+        ("@every=7", 5),
+        ("@every=07", 5),
+        ("@every=70", 1),
+        ("@liked=1", 4),
+        ("@liked=0", 1),
+        ("@budget=4", 4),
+        ("@budget=0", 1),
+        ("@cost=4", 1),
+        ("@budget=4 @liked=1 @every=7 n", 1),
+        ("ann @every=7", 4),
+        ("ANN @every=7 @liked=1", 2),
+        ("@every=9", 1),
+        ("@every=8", 0),
+        ("every=7", 1),
+        ("@nothing=7", 0),
+        ("ann", 8),
+    ] {
+        let said = ask("find", words).unwrap();
+        assert!(said.starts_with(&format!("count {count}")), "{words}: {said}");
+    }
+    assert!(ask("find", "@every=9").unwrap().contains("retracted"));
+    assert_eq!(ask("find", "@every=x").unwrap_err(), "x isn't a whole number up to 1000000000");
+    std::fs::remove_file(path).unwrap();
 }

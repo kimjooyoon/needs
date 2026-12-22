@@ -713,7 +713,7 @@ fn parse_line(line: &str) -> Result<Option<Statement<'_>>, String> {
     Ok(Some(statement))
 }
 
-fn number(digits: &str) -> Result<u64, String> {
+pub(crate) fn number(digits: &str) -> Result<u64, String> {
     digits.parse().ok().filter(|n| *n <= 1_000_000_000).ok_or(format!("{digits} isn't a whole number up to 1000000000"))
 }
 

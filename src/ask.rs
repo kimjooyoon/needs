@@ -3,7 +3,7 @@ use lines::{Question, Tool, Value, json};
 use std::cell::RefCell;
 use std::collections::HashMap;
 
-use crate::lang::{Changed, Document, Statement};
+use crate::lang::{Changed, Document, Statement, number};
 use crate::names::LEVELS;
 
 pub const TOOL: Tool<Document> = Tool {
@@ -20,7 +20,12 @@ pub const TOOL: Tool<Document> = Tool {
             diff,
         ),
         Question::new("why", "name", "a statement, what it comes from, and what is said about it", why),
-        Question::new("find", "words", "the statements that hold all of these words", find),
+        Question::new(
+            "find",
+            "words",
+            "the statements that hold all of these words, also in a text; @cost=N (price), @budget=N (cost<=), @liked=N and @every=N are the fields themselves",
+            find,
+        ),
     ],
 };
 
@@ -220,12 +225,21 @@ fn diff(document: &Document, _: &str) -> Result<Value, String> {
     Ok(answer)
 }
 
+fn fields(statement: &Statement) -> [(&'static str, &'static str, Option<u64>); 4] {
+    let Statement { cost, budget, liked, every, .. } = *statement;
+    [("cost", "cost=", cost), ("budget", "cost<=", budget), ("liked", "liked=", liked), ("every", "every=", every)]
+}
+
 fn show(statement: &Statement) -> Value {
-    json!({
+    let mut shown = json!({
         "name": statement.name, "kind": statement.kind, "by": statement.by, "level": LEVELS[statement.level],
         "text": statement.text, "retracted": statement.retracted,
         "has": statement.has, "wants": statement.wants, "takes": statement.takes, "gives": statement.gives, "cost": statement.cost,
-    })
+    });
+    for (name, _, value) in fields(statement).into_iter().skip(1).filter(|field| field.2.is_some()) {
+        shown[name] = value.into();
+    }
+    shown
 }
 
 fn why(document: &Document, name: &str) -> Result<Value, String> {
@@ -250,11 +264,28 @@ fn why(document: &Document, name: &str) -> Result<Value, String> {
 }
 
 fn find(document: &Document, words: &str) -> Result<Value, String> {
-    let words: Vec<String> = words.split_whitespace().map(str::to_lowercase).collect();
-    let parts = document.search(&words, |(count, first): &mut (usize, Vec<Value>), s| {
+    let (mut plain, mut exact) = (Vec::new(), Vec::new());
+    for word in words.split_whitespace() {
+        let field = word.strip_prefix('@').and_then(|word| word.split_once('='));
+        let known = field.and_then(|(name, value)| {
+            let at = fields(&Statement::default()).iter().position(|field| field.0 == name)?;
+            Some((at, value))
+        });
+        match known {
+            Some((at, value)) => exact.push((at, number(value)?)),
+            None => plain.push(word.to_lowercase()),
+        }
+    }
+    let written = exact.iter().map(|(at, _)| fields(&Statement::default())[*at].1.to_string());
+    let raw: Vec<String> = plain.iter().cloned().chain(written).collect();
+    let parts = document.search(&raw, |(count, first): &mut (usize, Vec<Value>), s| {
+        let fields = fields(s);
+        if exact.iter().any(|(at, value)| fields[*at].2 != Some(*value)) {
+            return;
+        }
         let things = [&s.has, &s.wants, &s.takes, &s.gives].into_iter().flatten().copied().collect::<Vec<_>>();
         let text = format!("{} {} {} {} {}", s.name, s.kind, s.by, s.text, things.join(" ")).to_lowercase();
-        if words.iter().all(|word| text.contains(word)) {
+        if plain.iter().all(|word| text.contains(word)) {
             *count += 1;
             if first.len() < SHOWN {
                 first.push(show(s));
