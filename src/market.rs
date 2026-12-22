@@ -196,9 +196,6 @@ impl Walk<'_> {
 const LOOKS: usize = 1 << 16;
 const PARTS: u64 = 5040;
 
-#[cfg(test)]
-pub static LOOKED: [std::sync::atomic::AtomicUsize; 2] = [const { std::sync::atomic::AtomicUsize::new(0) }; 2];
-
 struct Offer {
     cost: u64,
     product: u32,
@@ -617,8 +614,8 @@ impl Market {
                 #[cfg(test)]
                 {
                     looks = LOOKS - left;
-                    LOOKED[0].fetch_add(looks, std::sync::atomic::Ordering::Relaxed);
-                    LOOKED[1].fetch_add(usize::from(left == 0), std::sync::atomic::Ordering::Relaxed);
+                    crate::tests::LOOKED[0].fetch_add(looks, std::sync::atomic::Ordering::Relaxed);
+                    crate::tests::LOOKED[1].fetch_add(usize::from(left == 0), std::sync::atomic::Ordering::Relaxed);
                 }
                 if found.is_none() && left == 0 {
                     found = self.shared_plan(need, &known, budget, &takes, &price).or_else(|| {

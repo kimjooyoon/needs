@@ -363,6 +363,28 @@ impl Demand {
     }
 
     pub fn open(&self, reach: Option<&Reach>, cost: impl Fn(u32) -> u64) -> Vec<usize> {
+        self.open_among(reach, cost, |reach| self.candidates(reach))
+    }
+
+    #[cfg(test)]
+    pub fn open_by_scan(&self, reach: Option<&Reach>, cost: impl Fn(u32) -> u64) -> (Option<usize>, Vec<usize>) {
+        (
+            reach.and_then(|reach| self.candidates(reach)).map(|found| found.len()),
+            self.open_among(reach, cost, |_| None),
+        )
+    }
+
+    #[cfg(test)]
+    pub fn index_bytes(&self) -> usize {
+        self.wanted.len() * size_of::<Posting>() + self.requests.len() * size_of::<Link>()
+    }
+
+    fn open_among(
+        &self,
+        reach: Option<&Reach>,
+        cost: impl Fn(u32) -> u64,
+        candidates: impl Fn(&Reach) -> Option<Vec<usize>>,
+    ) -> Vec<usize> {
         let Some(reach) = reach else { return self.unknown().collect() };
         let (mut judges, mut removed) = (HashSet::new(), HashSet::new());
         let mut cheapest: Option<u64> = None;
@@ -393,7 +415,7 @@ impl Demand {
                     || (!removed.is_empty()
                         && (entry.horizon == u32::MAX || self.buys(need).any(|product| removed.contains(&product)))))
         };
-        if let Some(mut candidates) = self.candidates(reach) {
+        if let Some(mut candidates) = candidates(reach) {
             candidates.retain(is_open);
             return candidates;
         }

@@ -8,6 +8,8 @@ use crate::lang::{Document, Statement};
 use crate::market::Plan;
 use crate::{Held, Known, offers};
 
+pub static LOOKED: [std::sync::atomic::AtomicUsize; 2] = [const { std::sync::atomic::AtomicUsize::new(0) }; 2];
+
 fn parse(text: &str) -> Result<Document, String> {
     let text = || Text::Memory(format!("{text}\n"));
     let mut document = Document::new(text());
@@ -1264,8 +1266,7 @@ fn the_time_of_gaps_and_diff() {
                 document.prepare(question).unwrap();
                 times[at].push(start.elapsed().as_secs_f64() * 1e3);
             };
-            let looked =
-                || crate::market::LOOKED.each_ref().map(|count| count.swap(0, std::sync::atomic::Ordering::Relaxed));
+            let looked = || LOOKED.each_ref().map(|count| count.swap(0, std::sync::atomic::Ordering::Relaxed));
             looked();
             time(&mut document, 0, "gaps");
             let [looks, given_up] = looked();
@@ -1382,4 +1383,65 @@ fn budget_reputation_and_period_are_shown_and_found_as_fields() {
     assert!(ask("find", "@every=9").unwrap().contains("retracted"));
     assert_eq!(ask("find", "@every=x").unwrap_err(), "x isn't a whole number up to 1000000000");
     std::fs::remove_file(path).unwrap();
+}
+
+fn append(document: &mut Document, lines: &str) {
+    for line in lines.lines() {
+        let Text::Memory(text) = document.text() else { unreachable!() };
+        let at = text.len() as u64;
+        text.push_str(line);
+        text.push('\n');
+        document.add(at, line).unwrap();
+    }
+}
+
+#[test]
+fn what_the_index_opens_is_what_a_full_scan_opens() {
+    let [indexed, scanned, opened] = rounds(300, |_, dice| {
+        let mut text: String = (0..800).map(|i| format!("need f{i} by f wants other{}\n", i % 9)).collect();
+        for i in 0..6 {
+            text += &format!("product s{i} by m gives t{i} cost={}\n", dice.roll(9));
+        }
+        let need = |dice: &mut Dice, name: String| {
+            let limit = ["", "cost<=6", "cost<=12"][dice.roll(3) as usize];
+            let (has, wants) = (things(dice, 1).join(" "), things(dice, 3).join(" "));
+            format!("need {name} by w has {has} wants {wants} t{} {limit}\n", dice.roll(7))
+        };
+        text += &(0..30).map(|i| need(dice, format!("n{i}"))).collect::<String>();
+        let mut document = parse("").unwrap();
+        append(&mut document, &text);
+        document.prepare("gaps").unwrap();
+        let (mut counts, mut gone) = ([0; 3], Vec::new());
+        for i in 1..13 {
+            let product = format!("p{}", 1 + dice.roll(i));
+            let line = match dice.roll(9) {
+                0 => need(dice, format!("m{i}")),
+                1 if document.get(&product, |_, _| ()).is_some() => format!("retract {product} by m\n"),
+                2 => format!("retract s{} by m\n", dice.roll(6)),
+                3 => format!("complaint c{i} by w about s{}\n", dice.roll(6)),
+                4 if document.get(&format!("c{}", i - 1), |_, _| ()).is_some() => format!("retract c{} by w\n", i - 1),
+                5 => {
+                    format!("product l{i} by m takes t0 gives t1 cost=0\nproduct r{i} by m takes t1 gives t0 cost=0\n")
+                }
+                _ => {
+                    let (takes, gives) = (things(dice, 2).join(" "), things(dice, 2).join(" "));
+                    let last = dice.roll(7);
+                    format!("product p{i} by m takes {takes} gives {gives} t{last} cost={}\n", dice.roll(9))
+                }
+            };
+            gone.push(line.clone());
+            append(&mut document, &line);
+            let (candidates, open, all, _) = document.opened();
+            assert_eq!(open, all, "{gone:?}");
+            document.prepare("gaps").unwrap();
+            let Text::Memory(text) = document.text() else { unreachable!() };
+            let mut fresh = parse(&text.clone()).unwrap();
+            fresh.prepare("gaps").unwrap();
+            assert_eq!(document.known(), fresh.known(), "{gone:?}");
+            counts[usize::from(candidates.is_none())] += 1;
+            counts[2] += open.len() as u64;
+        }
+        counts
+    });
+    assert!(indexed > 1000 && scanned > 100 && opened > 1000, "{indexed} {scanned} {opened}");
 }

@@ -12,6 +12,9 @@ members = ["tools"]
 bytemuck = { version = "1", features = ["derive"] }
 lines = { git = "https://github.com/kimjooyoon/lines" }
 
+[dev-dependencies]
+libc = "0.2"
+
 [profile.release]
 overflow-checks = true
 

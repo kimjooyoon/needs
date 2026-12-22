@@ -224,6 +224,28 @@ impl Document {
         side_by_side(needs.len(), |share| work(&needs[share]))
     }
 
+    #[cfg(test)]
+    pub fn opened(&self) -> (Option<usize>, Vec<usize>, Vec<usize>, std::time::Duration) {
+        let changed = self.demand.changed();
+        let start = std::time::Instant::now();
+        let reach = (!changed.is_empty()).then(|| self.market.reach_of(&changed));
+        let cost = |product| self.market.cost(product);
+        let open = self.demand.open(reach.as_ref(), cost);
+        let time = start.elapsed();
+        let (candidates, scanned) = self.demand.open_by_scan(reach.as_ref(), cost);
+        (candidates, open, scanned, time)
+    }
+
+    #[cfg(test)]
+    pub fn known(&self) -> Vec<(Option<Outcome>, u64)> {
+        (0..self.demand.len()).map(|need| (self.demand.known(need), self.plan_cost(need))).collect()
+    }
+
+    #[cfg(test)]
+    pub fn index_bytes(&self) -> usize {
+        self.demand.index_bytes()
+    }
+
     fn settle(&mut self, for_diff: bool) -> usize {
         let changed = self.demand.changed();
         let reach = (!changed.is_empty()).then(|| self.market.reach_of(&changed));
