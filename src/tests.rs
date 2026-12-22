@@ -1037,3 +1037,28 @@ fn gap_counts_use_exact_active_owners_before_limits() {
         }
     }
 }
+
+#[test]
+fn paid_renderer_only_receives_selected_external_products() {
+    let doc=parse("product own by ann gives a cost=8\nproduct gift by bob gives b\nproduct paid by cy gives c cost=1\nproduct dear by dan gives c cost=10\nneed n by ann wants a b c").unwrap();
+    let held = Held::default();
+    let known = Known::default();
+    let expected = crate::priced_offers(&doc, "n", &held, &known, |_| true, |_, _| None, 3).unwrap();
+    let mut seen = Vec::new();
+    let actual = crate::priced_offers_with(
+        &doc,
+        "n",
+        (&held, &known),
+        |_| true,
+        |_, _| None,
+        3,
+        |s, payer, cost| {
+            seen.push(format!("{} {payer} {cost} {}", s.name, s.by));
+            format!("offer n.{} {payer} {cost} {}", s.name, s.by)
+        },
+    )
+    .unwrap();
+    assert_eq!(seen, ["paid ann 3 cy"]);
+    assert_eq!(actual.lines, expected.lines);
+    assert_eq!(actual.stable_from, expected.stable_from);
+}

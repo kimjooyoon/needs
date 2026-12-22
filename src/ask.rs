@@ -35,7 +35,7 @@ fn get<T>(document: &Document, name: &str, kind: &str, look: impl FnOnce(&Statem
         }
         if found.retracted { Err(format!("{name} is retracted")) } else { Ok(look(found)) }
     });
-    found.ok_or(format!("nothing is called {name}; try `find`"))?
+    found.ok_or_else(|| format!("nothing is called {name}; try `find`"))?
 }
 
 pub fn names(name: &str) -> impl Iterator<Item = String> {
@@ -88,6 +88,20 @@ pub fn priced_offers(
     praise: impl Fn(&Statement, i64) -> Option<i64>,
     minimum: u32,
 ) -> Result<PricedOffers, String> {
+    priced_offers_with(document, name, (held, known), can, praise, minimum, |product, payer, cost| {
+        format!("offer {name}.{} {payer} {cost} {}", product.name, product.by)
+    })
+}
+
+pub fn priced_offers_with(
+    document: &Document,
+    name: &str,
+    (held, known): (&Held, &Known),
+    can: impl Fn(&Statement) -> bool,
+    praise: impl Fn(&Statement, i64) -> Option<i64>,
+    minimum: u32,
+    mut paid: impl FnMut(&Statement, &str, u64) -> String,
+) -> Result<PricedOffers, String> {
     let (payer, budget, plan) = get(document, name, "need", |need| {
         let mut need = need.clone();
         need.has.extend(held.gives.iter().map(String::as_str));
@@ -127,7 +141,8 @@ pub fn priced_offers(
     if let Some(budget) = budget.filter(|budget| cost > u128::from(*budget)) {
         return Err(format!("this costs {cost}, and {payer} has {budget} for it"));
     }
-    let mut lines = vec![format!("# {name} of {payer}: {} products, cost {}", plan.steps.len(), plan.cost)];
+    let mut lines = Vec::with_capacity(plan.steps.len() + 1);
+    lines.push(format!("# {name} of {payer}: {} products, cost {}", plan.steps.len(), plan.cost));
     for step in &plan.steps {
         let is_known = || document.says(&payer, step) == Some(true);
         lines.push(get(document, step, "product", |product| match product.cost.unwrap_or(0) {
@@ -138,7 +153,7 @@ pub fn priced_offers(
                 let by = product.by;
                 format!("# add complaint {free} by {payer} about {step} # only if {by} doesn't give it for nothing, as they say")
             }
-            cost => format!("offer {name}.{step} {payer} {} {}", cost.max(minimum.into()), product.by),
+            cost => paid(product, &payer, cost.max(minimum.into())),
         })?);
     }
     let stable_from = plan.stable_from.and_then(|floor| held.cost.checked_add(floor));
@@ -221,7 +236,7 @@ fn why(document: &Document, name: &str) -> Result<Value, String> {
             next.extend(found.from.iter().map(|name| name.to_string()));
             show(found)
         });
-        shown.push((origin, found.ok_or(format!("nothing is called {name}; try `find`"))?));
+        shown.push((origin, found.ok_or_else(|| format!("nothing is called {name}; try `find`"))?));
     }
     let mut shown = shown.into_iter().map(|(_, value)| value);
     let (count, about) = document.about(name, SHOWN, show);
