@@ -206,40 +206,53 @@ impl Document {
     }
 
     pub fn gaps(&self, shown: usize, each: usize) -> Gaps {
-        let needs = || {
-            let is_there = |need: &usize| self.retracted[self.demand.number(*need) as usize] == 0;
-            (0..self.demand.len()).filter(is_there)
-        };
-        let waits = |need| self.demand.lacking(need).map(move |thing| (thing, self.demand.who(need)));
-        let mut waits: Vec<(u32, u32)> = needs().flat_map(waits).collect();
-        waits.sort_unstable();
-        waits.dedup();
-        let mut most: Vec<(u32, usize)> = waits.chunk_by(|a, b| a.0 == b.0).map(|all| (all[0].0, all.len())).collect();
+        let active = |need| self.retracted[self.demand.number(need) as usize] == 0;
+        let needs = || (0..self.demand.len()).filter(|&i| active(i));
+        let mut most = self.demand.people(active);
         let missing_count = most.len();
-        most.sort_by_key(|(thing, count)| (Reverse(*count), *thing));
-        most.truncate(shown);
+        let rank = |(thing, count): &(u32, usize)| (Reverse(*count), *thing);
+        if shown < missing_count {
+            most.select_nth_unstable_by_key(shown, rank);
+            most.truncate(shown);
+        }
+        most.sort_unstable_by_key(rank);
         let places: HashMap<u32, usize> = most.iter().enumerate().map(|(at, (thing, _))| (*thing, at)).collect();
         let mut missing: Vec<Missing> = most
             .iter()
             .map(|(thing, count)| Missing { thing: self.market.name(*thing), people: *count, needs: Vec::new() })
             .collect();
         let name = |need: usize| self.show(self.demand.number(need), |s, _| s.name.to_string()).unwrap_or_default();
+        let mut remaining = if each == 0 { 0 } else { missing.len() };
         for need in needs() {
+            if remaining == 0 {
+                break;
+            }
+            let mut sample = None;
             for thing in self.demand.lacking(need) {
-                if let Some(at) = places.get(&thing)
-                    && missing[*at].needs.len() < each
+                if let Some(&at) = places.get(&thing)
+                    && missing[at].needs.len() < each
                 {
-                    missing[*at].needs.push(name(need));
+                    missing[at].needs.push(sample.get_or_insert_with(|| name(need)).clone());
+                    if missing[at].needs.len() == each {
+                        remaining -= 1;
+                    }
                 }
             }
         }
-        let dear: Vec<usize> = needs().filter(|need| self.demand.is_too_dear(*need)).collect();
-        let show = |need: &usize| {
-            let cost = self.demand.buys(*need).map(|product| self.cost(product)).sum();
-            self.show(self.demand.number(*need), |s, _| Some((s.name.to_string(), cost, s.budget?)))?
-        };
-        let too_dear = dear.iter().take(shown).filter_map(show).collect();
-        Gaps { missing_count, missing, too_dear_count: dear.len(), too_dear }
+        let mut too_dear_count = 0;
+        let mut too_dear = Vec::new();
+        for need in needs().filter(|&i| self.demand.is_too_dear(i)) {
+            too_dear_count += 1;
+            if too_dear_count <= shown {
+                let cost = self.demand.buys(need).map(|product| self.cost(product)).sum();
+                if let Some(Some(item)) =
+                    self.show(self.demand.number(need), |s, _| Some((s.name.to_string(), cost, s.budget?)))
+                {
+                    too_dear.push(item);
+                }
+            }
+        }
+        Gaps { missing_count, missing, too_dear_count, too_dear }
     }
 
     pub fn changed(&self) -> Vec<Changed> {

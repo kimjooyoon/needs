@@ -1017,3 +1017,23 @@ fn quote_budget_floor_precedes_bundle_discounts_and_excludes_fallbacks() {
         assert_eq!(priced.lines[1], "offer n.both buyer 6 c");
     }
 }
+
+#[test]
+fn gap_counts_use_exact_active_owners_before_limits() {
+    assert_eq!(crate::demand::hash("costarring"), crate::demand::hash("liquid"));
+    let mut doc=parse("need one by costarring wants kit extra\nneed two by liquid wants kit\nneed three by liquid wants kit\nneed gone by third wants kit\nretract gone by third\nproduct p by seller gives paid cost=8\nneed four by liquid wants paid cost<=1\nneed five by costarring wants paid cost<=2\n").unwrap();
+    lines::Document::prepare(&mut doc, "gaps").unwrap();
+    for shown in 0..=3 {
+        for each in 0..=3 {
+            let gaps = doc.gaps(shown, each);
+            assert_eq!((gaps.missing_count, gaps.too_dear_count), (2, 2));
+            assert_eq!(gaps.missing.len(), shown.min(2));
+            assert_eq!(gaps.too_dear.len(), shown.min(2));
+            if shown > 0 {
+                let kit = &gaps.missing[0];
+                assert_eq!((&*kit.thing, kit.people), ("kit", 2));
+                assert_eq!(kit.needs, ["one", "two", "three"][..each]);
+            }
+        }
+    }
+}

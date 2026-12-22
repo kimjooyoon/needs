@@ -8,8 +8,9 @@ use crate::market::Reach;
 #[derive(Default)]
 pub struct Demand {
     needs: Array<Need>,
-    heads: Array<u16>,
-    previous: Array<u16>,
+    owners: lines::Map<u32>,
+    heads: Array<u32>,
+    previous: Array<u32>,
     things: Array<u8>,
     links: Array<Link>,
     changed: Array<Change>,
@@ -86,8 +87,6 @@ struct Need {
     horizon: u32,
 }
 
-const BLOCK: usize = 4096;
-const BUCKETS: usize = 256;
 const END: u32 = u32::MAX;
 const UNKNOWN: u32 = 0;
 const SOLVED: u32 = 1;
@@ -121,7 +120,7 @@ pub(crate) fn hash(who: &str) -> u32 {
 
 impl Demand {
     pub fn parts(&mut self) -> Vec<&mut dyn Part> {
-        vec![
+        let mut parts: Vec<&mut dyn Part> = vec![
             &mut self.needs,
             &mut self.heads,
             &mut self.previous,
@@ -133,7 +132,9 @@ impl Demand {
             &mut self.settled,
             &mut self.pending,
             &mut self.stale,
-        ]
+        ];
+        parts.extend(self.owners.parts());
+        parts
     }
 
     pub fn add(&mut self, number: u32, by: &str, has: &[u32], wants: &[u32]) {
@@ -163,14 +164,13 @@ impl Demand {
             }
             at
         };
-        let by = hash(by);
-        let offset = self.needs.len() % BLOCK;
-        if offset == 0 {
-            self.heads.extend(&[u16::MAX; BUCKETS]);
-        }
-        let bucket = self.heads.len() - BUCKETS + by as usize % BUCKETS;
-        self.previous.push(self.heads[bucket]);
-        self.heads[bucket] = offset as u16;
+        let by = self.owners.get(by).unwrap_or_else(|| {
+            let id = self.heads.len() as u32;
+            self.owners.insert(by.into(), id);
+            self.heads.push(END);
+            id
+        });
+        self.previous.push(std::mem::replace(&mut self.heads[by as usize], need as u32));
         self.needs.push(Need {
             by,
             number,
@@ -182,22 +182,38 @@ impl Demand {
         });
     }
 
+    fn chain(&self, head: u32) -> impl Iterator<Item = usize> {
+        std::iter::successors((head != END).then_some(head as usize), |&i| {
+            let prev = self.previous[i];
+            (prev != END).then_some(prev as usize)
+        })
+    }
+
     pub fn of(&self, who: &str) -> impl Iterator<Item = usize> {
-        let by = hash(who);
-        let bucket = by as usize % BUCKETS;
-        (0..self.heads.len() / BUCKETS).rev().flat_map(move |block| {
-            let mut offset = self.heads[block * BUCKETS + bucket];
-            std::iter::from_fn(move || {
-                while offset != u16::MAX {
-                    let at = block * BLOCK + usize::from(offset);
-                    offset = self.previous[at];
-                    if self.needs[at].by == by {
-                        return Some(at);
+        self.chain(self.owners.get(who).map_or(END, |id| self.heads[id as usize]))
+    }
+
+    pub fn people(&self, active: impl Fn(usize) -> bool) -> Vec<(u32, usize)> {
+        let mut common = vec![(END, 0u32); self.wanted.len().min(4096)];
+        let mut counts = std::collections::HashMap::new();
+        for owner in 0..self.heads.len() {
+            for need in self.chain(self.heads[owner]).filter(|&i| active(i)) {
+                for thing in self.lacking(need) {
+                    let (last, count) =
+                        common.get_mut(thing as usize).unwrap_or_else(|| counts.entry(thing).or_insert((END, 0)));
+                    if *last != owner as u32 {
+                        *last = owner as u32;
+                        *count += 1;
                     }
                 }
-                None
-            })
-        })
+            }
+        }
+        common
+            .into_iter()
+            .enumerate()
+            .filter_map(|(id, (_, n))| (n > 0).then_some((id as u32, n as usize)))
+            .chain(counts.into_iter().map(|(id, (_, n))| (id, n as usize)))
+            .collect()
     }
 
     pub fn is_solved(&self, need: usize) -> bool {
@@ -205,7 +221,8 @@ impl Demand {
     }
 
     pub fn change(&mut self, product: u32, what: u32, who: &str) {
-        self.changed.push(Change { product, what, who: hash(who) });
+        let who = if what == JUDGED { self.owners.get(who).unwrap_or(END) } else { END };
+        self.changed.push(Change { product, what, who });
     }
 
     pub fn changed(&self) -> Vec<u32> {
@@ -214,10 +231,6 @@ impl Demand {
 
     pub fn len(&self) -> usize {
         self.needs.len()
-    }
-
-    pub fn who(&self, need: usize) -> u32 {
-        self.needs[need].by
     }
 
     pub fn number(&self, need: usize) -> u32 {
@@ -445,23 +458,21 @@ fn candidates_keep_document_order_across_partial_settlements() {
 }
 
 #[test]
-fn owner_buckets_match_reverse_scans_across_block_edges() {
+fn owner_chains_match_reverse_scans_across_block_edges() {
+    const BLOCK: usize = 4096;
     let mut demand = Demand::default();
     assert_eq!(demand.of("ann").next(), None);
-    let other = (0..)
-        .map(|i| format!("other{i}"))
-        .find(|s| hash(s) != hash("ann") && hash(s) as usize % BUCKETS == hash("ann") as usize % BUCKETS)
-        .unwrap();
+    let other = "bob";
     let mut expected = Vec::new();
     for i in 0..=2 * BLOCK {
-        let who = if i % BLOCK < 2 || i % BLOCK == BLOCK - 1 { "ann" } else { &other };
+        let who = if i % BLOCK < 2 || i % BLOCK == BLOCK - 1 { "ann" } else { other };
         demand.add(i as u32, who, &[], &[]);
         if who == "ann" {
             expected.push(i);
             assert!(demand.of("ann").eq(expected.iter().copied().rev()));
         }
     }
-    assert_eq!(demand.of(&other).count(), demand.len() - expected.len());
+    assert_eq!(demand.of(other).count(), demand.len() - expected.len());
     assert_eq!(demand.of("missing").next(), None);
 }
 
@@ -559,4 +570,25 @@ fn demand_ids_round_trip_width_changes_and_splits() {
     }
     assert!(d.need(d.len() - 2).1.eq([65536, 65535, 256, 255, 0]));
     assert!(d.same_list(d.len() - 1, &[], &[]));
+}
+
+#[test]
+fn demand_counts_cross_the_dense_index_boundary() {
+    let mut d = Demand::default();
+    d.add(0, "costarring", &[], &[4095, 4096, 4096, 10000]);
+    d.add(1, "liquid", &[], &[10000, 4095]);
+    d.add(2, "costarring", &[], &[4095, 4096]);
+    d.settle([
+        (0, Outcome::Lacks(vec![4095, 4096, 4096, 10000]), 0),
+        (1, Outcome::Lacks(vec![10000, 4095]), 0),
+        (2, Outcome::Lacks(vec![4095, 4096]), 0),
+    ]);
+    assert!(d.of("costarring").eq([2, 0]));
+    assert!(d.of("liquid").eq([1]));
+    let mut all = d.people(|_| true);
+    all.sort_unstable();
+    assert_eq!(all, [(4095, 2), (4096, 1), (10000, 2)]);
+    let mut kept = d.people(|i| i != 0);
+    kept.sort_unstable();
+    assert_eq!(kept, [(4095, 2), (4096, 1), (10000, 1)]);
 }
