@@ -1882,3 +1882,17 @@ fn the_cost_of_find() {
         std::fs::remove_file(path).unwrap();
     });
 }
+
+#[test]
+fn a_plan_found_before_the_search_gives_up_is_kept() {
+    let mut dice = Dice(2);
+    let mut text: String = (0..24).map(|i| format!("product s{i} by bob gives g{i} cost=9\n")).collect();
+    for i in 0..120 {
+        let gives = [(); 3].map(|()| format!("g{}", dice.roll(24))).join(" ");
+        text += &format!("product p{i} by cy gives {gives} cost={}\n", 7 + dice.roll(5));
+    }
+    let wants: String = (0..24).map(|i| format!("g{i} ")).collect();
+    let document = parse(&format!("{text}need n by ann wants {wants}cost<=120\n")).unwrap();
+    let plan = document.get("n", |need, _| document.plan(need).unwrap()).unwrap();
+    assert_eq!((plan.cost, plan.looks), (67, 65_536));
+}
