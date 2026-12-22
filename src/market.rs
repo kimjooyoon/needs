@@ -80,24 +80,56 @@ type Best = HashMap<u32, (u64, Option<u32>)>;
 
 pub struct Walk<'a> {
     market: &'a Market,
-    round: u32,
-    seen: Vec<u32>,
-    found: Vec<[u32; 2]>,
+    seen: Vec<bool>,
+    found: Vec<u32>,
     things: Vec<u32>,
+    processed: usize,
+    held: Vec<u32>,
+    complete: bool,
+    base_complete: bool,
 }
 
 impl Walk<'_> {
-    pub fn lacking(&mut self, has: impl Iterator<Item = u32>, wants: impl Iterator<Item = u32>) -> Option<Vec<u32>> {
-        let market = self.market;
-        self.round += 1;
-        self.things.clear();
-        let get = |things: &mut Vec<u32>, seen: &mut [u32], round: u32, thing: u32| {
-            if std::mem::replace(&mut seen[thing as usize], round) != round {
-                things.push(thing);
+    pub fn lacking(
+        &mut self,
+        has: impl Iterator<Item = u32> + Clone,
+        wants: impl Iterator<Item = u32>,
+    ) -> Option<Vec<u32>> {
+        if !self.base_complete {
+            return None;
+        }
+        if !has.clone().eq(self.held.iter().copied()) {
+            for &thing in &self.things[..self.processed] {
+                for taker in self.market.takers(thing) {
+                    self.found[taker as usize] -= 1;
+                }
             }
-        };
-        has.for_each(|thing| get(&mut self.things, &mut self.seen, self.round, thing));
-        let mut ready: Vec<u32> = (0..market.sources.len()).map(|at| market.sources[at]).collect();
+            for thing in self.things.drain(..) {
+                self.seen[thing as usize] = false;
+            }
+            self.processed = 0;
+            self.held.clear();
+            for thing in has {
+                self.held.push(thing);
+                self.get(thing);
+            }
+            self.complete = self.explore(Vec::new());
+        }
+        if !self.complete {
+            return None;
+        }
+        let lacking: Vec<_> = wants.filter(|thing| !self.seen[*thing as usize]).collect();
+        (!lacking.is_empty()).then_some(lacking)
+    }
+
+    fn get(&mut self, thing: u32) {
+        if !std::mem::replace(&mut self.seen[thing as usize], true) {
+            self.things.push(thing);
+        }
+    }
+
+    fn explore(&mut self, mut ready: Vec<u32>) -> bool {
+        let market = self.market;
         loop {
             for number in ready.drain(..) {
                 let product = market.products[number as usize];
@@ -105,31 +137,41 @@ impl Walk<'_> {
                     continue;
                 }
                 if product.people[0] > 0 {
-                    return None;
+                    return false;
                 }
                 for link in market.links.slice(market.gives(number)) {
-                    get(&mut self.things, &mut self.seen, self.round, link.thing);
+                    self.get(link.thing);
                 }
             }
-            let Some(thing) = self.things.pop() else { break };
+            let Some(&thing) = self.things.get(self.processed) else { return true };
+            self.processed += 1;
             for taker in market.takers(thing) {
-                let [round, count] = &mut self.found[taker as usize];
-                *count = if *round == self.round { *count + 1 } else { 1 };
-                *round = self.round;
+                let count = &mut self.found[taker as usize];
+                *count += 1;
                 if *count as usize == market.takes(taker).len() {
                     ready.push(taker);
                 }
             }
         }
-        let lacking: Vec<u32> = wants.filter(|thing| self.seen[*thing as usize] != self.round).collect();
-        (!lacking.is_empty()).then_some(lacking)
     }
 }
 
 impl Market {
     pub fn walk(&self) -> Walk<'_> {
-        let (seen, found) = (vec![0; self.ends.len()], vec![[0; 2]; self.products.len()]);
-        Walk { market: self, round: 0, seen, found, things: Vec::new() }
+        let mut walk = Walk {
+            market: self,
+            seen: vec![false; self.ends.len()],
+            found: vec![0; self.products.len()],
+            things: Vec::new(),
+            processed: 0,
+            held: Vec::new(),
+            complete: true,
+            base_complete: true,
+        };
+        walk.base_complete = walk.explore((0..self.sources.len()).map(|i| self.sources[i]).collect());
+        walk.things = Vec::new();
+        walk.processed = 0;
+        walk
     }
 
     fn letters(&self, thing: u32) -> &[u8] {
@@ -821,4 +863,57 @@ impl Market {
         }
         order
     }
+}
+
+#[test]
+fn reach_is_reused_only_for_identical_inputs_in_one_market() {
+    let mut m = Market::default();
+    let add = |market: &mut Market, takes, gives| market.add(0, &Statement { takes, gives, ..Default::default() });
+    let root = add(&mut m, vec![], vec!["source"]);
+    let gated = add(&mut m, vec!["source", "key"], vec!["access"]);
+    add(&mut m, vec!["access"], vec!["report"]);
+    add(&mut m, vec!["report"], vec!["access"]);
+    let [source, key, access, report, other] = ["source", "key", "access", "report", "other"].map(|s| m.number(s));
+    let mut walk = m.walk();
+    for (has, wants) in [
+        (vec![], vec![source, other]),
+        (vec![], vec![access, report]),
+        (vec![key], vec![report, other]),
+        (vec![key], vec![source, access]),
+        (vec![other], vec![report, other]),
+        (vec![], vec![report]),
+    ] {
+        let query = |w: &mut Walk| w.lacking(has.iter().copied(), wants.iter().copied());
+        assert_eq!(query(&mut walk), query(&mut m.walk()));
+    }
+    assert!(walk.things.is_empty());
+    m.judge(gated, "alice", (12, false), false);
+    let mut walk = m.walk();
+    for _ in 0..2 {
+        assert_eq!(walk.lacking([key, other].into_iter(), [report].into_iter()), None);
+    }
+    assert!(!walk.complete);
+    assert_eq!(walk.lacking([].into_iter(), [report].into_iter()), Some(vec![report]));
+    m.judge(gated, "alice", (12, false), true);
+    assert_eq!(m.walk().lacking([key].into_iter(), [report, other].into_iter()), Some(vec![other]));
+    let mut walk = m.walk();
+    for n in 0..256 {
+        let has = [key, access, report, other, source, key, source, other]
+            .into_iter()
+            .enumerate()
+            .filter_map(|(bit, id)| (n & (1 << bit) != 0).then_some(id));
+        let chain = n & 39 != 0;
+        let expected = [(key, n & 33 != 0), (access, chain), (report, chain), (other, n & 136 != 0), (source, true)]
+            .into_iter()
+            .filter_map(|(id, ok)| (!ok).then_some(id))
+            .collect::<Vec<_>>();
+        assert_eq!(
+            walk.lacking(has, [key, access, report, other, source].into_iter()),
+            (!expected.is_empty()).then_some(expected)
+        );
+    }
+    m.judge(root, "alice", (13, false), false);
+    let mut walk = m.walk();
+    assert_eq!(walk.lacking([].into_iter(), [other].into_iter()), None);
+    assert_eq!(walk.lacking([key].into_iter(), [other].into_iter()), None);
 }

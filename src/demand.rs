@@ -238,8 +238,8 @@ impl Demand {
         owned.eq(has.iter().copied()) && requested.eq(wants.iter().copied())
     }
 
-    pub fn need(&self, need: usize) -> (impl Iterator<Item = u32> + '_, impl Iterator<Item = u32> + '_) {
-        fn ids(bytes: &[u8], width: usize) -> impl Iterator<Item = u32> + '_ {
+    pub fn need(&self, need: usize) -> (impl Iterator<Item = u32> + Clone + '_, impl Iterator<Item = u32> + '_) {
+        fn ids(bytes: &[u8], width: usize) -> impl Iterator<Item = u32> + Clone + '_ {
             bytes.chunks_exact(width).map(|id| match id {
                 [a] => u32::from(*a),
                 [a, b] => u32::from(u16::from_le_bytes([*a, *b])),

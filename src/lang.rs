@@ -156,6 +156,9 @@ impl Document {
     }
 
     fn outcomes(&self, needs: &[usize]) -> Vec<(usize, Outcome, u64)> {
+        if needs.is_empty() {
+            return Vec::new();
+        }
         let plan = |need: usize, s: &Statement| {
             let plan = self.market.plan(&self.text, s, |_| true);
             let horizon = plan.as_ref().map_or(u64::MAX, |plan| plan.horizon);
