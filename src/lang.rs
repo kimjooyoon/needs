@@ -171,17 +171,25 @@ impl Document {
         };
         let work = |needs: &[usize]| -> Vec<_> {
             let mut walk = self.market.walk();
+            let mut last: Option<(u32, std::sync::Arc<[u32]>)> = None;
             let outcome = |need: &usize| {
                 let number = self.demand.number(*need);
                 if self.retracted[number as usize] != 0 {
                     return None;
                 }
-                let (has, wants) = self.demand.need(*need);
-                match walk.lacking(has, wants) {
-                    Some(lacking) if self.demand.lacks(*need, &lacking) => None,
-                    Some(lacking) => Some((*need, Outcome::Lacks(lacking), u64::MAX)),
-                    None => self.show(number, |s, _| plan(*need, s)),
+                let id = self.demand.list_id(*need);
+                if let Some((prior, lacking)) = &last
+                    && *prior == id
+                {
+                    return (!self.demand.lacks(*need, lacking))
+                        .then(|| (*need, Outcome::Lacks(lacking.clone()), u64::MAX));
                 }
+                let (has, wants) = self.demand.need(*need);
+                let Some(lacking) = walk.lacking(has, wants) else {
+                    return self.show(number, |s, _| plan(*need, s));
+                };
+                let (_, lacking) = last.insert((id, lacking.into()));
+                (!self.demand.lacks(*need, lacking)).then(|| (*need, Outcome::Lacks(lacking.clone()), u64::MAX))
             };
             needs.iter().filter_map(outcome).collect()
         };

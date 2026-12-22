@@ -11,7 +11,7 @@ pub struct Demand {
     owners: lines::Map<u32>,
     heads: Array<u32>,
     things: Array<u8>,
-    links: Array<Link>,
+    plans: Array<u32>,
     changed: Array<Change>,
     wanted: Array<Posting>,
     requests: Array<Link>,
@@ -126,7 +126,7 @@ struct Link {
 pub enum Outcome {
     Solved(Vec<u32>),
     TooDear(Vec<u32>),
-    Lacks(Vec<u32>),
+    Lacks(std::sync::Arc<[u32]>),
 }
 
 pub(crate) fn hash(who: &str) -> u32 {
@@ -139,7 +139,7 @@ impl Demand {
             &mut self.needs,
             &mut self.heads,
             &mut self.things,
-            &mut self.links,
+            &mut self.plans,
             &mut self.changed,
             &mut self.wanted,
             &mut self.requests,
@@ -211,7 +211,13 @@ impl Demand {
         let mut common = vec![(END, 0u32); self.wanted.len().min(4096)];
         let mut counts = std::collections::HashMap::new();
         for owner in 0..self.heads.len() {
+            let mut previous = None;
             for need in self.chain(self.heads[owner]).filter(|&i| active(i)) {
+                let entry = self.needs[need];
+                if entry.kind() != LACKS || previous == Some((entry.outcome(), entry.plan)) {
+                    continue;
+                }
+                previous = Some((entry.outcome(), entry.plan));
                 for thing in self.lacking(need) {
                     let (last, count) =
                         common.get_mut(thing as usize).unwrap_or_else(|| counts.entry(thing).or_insert((END, 0)));
@@ -249,6 +255,10 @@ impl Demand {
 
     pub fn number(&self, need: usize) -> u32 {
         self.needs[need].number
+    }
+
+    pub fn list_id(&self, need: usize) -> u32 {
+        self.needs[need].offset_words
     }
 
     fn run_end(&self, need: usize) -> usize {
@@ -356,25 +366,57 @@ impl Demand {
         (0..self.needs.len()).filter(is_open).collect()
     }
 
-    fn follow(&self, head: u32) -> impl Iterator<Item = u32> {
-        let link = |at: u32| (at != END).then(|| self.links[at as usize]);
-        std::iter::successors(link(head), move |found| link(found.next)).map(|found| found.number)
+    fn numbers(&self, head: u32) -> &[u32] {
+        let at = head as usize;
+        self.plans.slice(at + 2..at + 2 + self.plans[at + 1] as usize)
+    }
+
+    fn compact_plans(&mut self) {
+        let mut old = std::mem::take(&mut self.plans);
+        for i in 0..self.needs.len() {
+            let entry = self.needs[i];
+            if entry.outcome() & SINGLE != 0 || entry.plan == END {
+                continue;
+            }
+            let at = entry.plan as usize;
+            if old[at] != 0 {
+                let next = self.plans.len() as u32;
+                self.plans.extend(old.slice(at..at + 2 + old[at + 1] as usize));
+                old[at] = 0;
+                old[at + 1] = next;
+            }
+            self.needs[i].plan = old[at + 1];
+        }
+        *self.stale = 0;
     }
 
     fn keep(&mut self, need: usize, outcome: Outcome) {
-        let (kind, numbers) = match outcome {
+        let (kind, numbers): (u32, &[u32]) = match &outcome {
             Outcome::Solved(products) => (SOLVED, products),
             Outcome::TooDear(products) => (TOO_DEAR, products),
             Outcome::Lacks(things) => (LACKS, things),
         };
-        let (tag, plan) = if let [one] = numbers.as_slice() {
-            (kind | SINGLE, *one)
-        } else {
-            let head = numbers.into_iter().rev().fold(END, |next, number| {
-                self.links.push(Link { number, next });
-                self.links.len() as u32 - 1
-            });
-            (kind, head)
+        let (tag, plan) = match numbers {
+            [] => (kind, END),
+            [one] => (kind | SINGLE, *one),
+            many => {
+                let prior = need.checked_sub(1).map(|i| self.needs[i]);
+                let head = if let Some(p) = prior
+                    && p.outcome() & SINGLE == 0
+                    && p.plan != END
+                    && self.numbers(p.plan) == many
+                {
+                    self.plans[p.plan as usize] += 1;
+                    p.plan
+                } else {
+                    let head = u32::try_from(self.plans.len()).expect("plan limit");
+                    assert_ne!(head, END);
+                    self.plans.extend(&[1, many.len() as u32]);
+                    self.plans.extend(many);
+                    head
+                };
+                (kind, head)
+            }
         };
         self.needs[need].set_plan(tag, plan);
     }
@@ -382,8 +424,12 @@ impl Demand {
     pub fn settle(&mut self, outcomes: impl IntoIterator<Item = (usize, Outcome, u64)>) {
         for (need, outcome, horizon) in outcomes {
             let old = self.needs[need];
-            if old.outcome() & SINGLE == 0 {
-                *self.stale += self.follow(old.plan).count();
+            if old.outcome() & SINGLE == 0 && old.plan != END {
+                let at = old.plan as usize;
+                self.plans[at] -= 1;
+                if self.plans[at] == 0 {
+                    *self.stale += 2 + self.plans[at + 1] as usize;
+                }
             }
             self.keep(need, outcome);
             self.needs[need].horizon = horizon.min(u32::MAX.into()) as u32;
@@ -397,20 +443,21 @@ impl Demand {
         self.pending = left;
         *self.settled = self.needs.len();
         self.changed = Array::default();
-        if *self.stale > self.links.len() - *self.stale + self.needs.len() {
-            *self.stale = 0;
-            let all: Vec<_> = (0..self.needs.len()).filter_map(|need| Some((need, self.known(need)?))).collect();
-            self.links = Array::default();
-            all.into_iter().for_each(|(need, outcome)| self.keep(need, outcome));
+        if *self.stale > self.plans.len() - *self.stale + self.needs.len() {
+            self.compact_plans();
         }
     }
 
     fn items(&self, need: usize, missing: bool) -> impl Iterator<Item = u32> {
-        let entry = self.needs[need];
-        let head = if (entry.kind() == LACKS) == missing { entry.plan } else { END };
-        let single = entry.outcome() & SINGLE != 0;
-        let one = (single && head != END).then_some(head);
-        one.into_iter().chain(self.follow(if single { END } else { head }))
+        let entry = &self.needs[need];
+        let items = if (entry.kind() == LACKS) != missing || entry.plan == END {
+            &[][..]
+        } else if entry.outcome() & SINGLE != 0 {
+            std::slice::from_ref(&entry.plan)
+        } else {
+            self.numbers(entry.plan)
+        };
+        items.iter().copied()
     }
 
     pub fn buys(&self, need: usize) -> impl Iterator<Item = u32> {
@@ -458,7 +505,7 @@ fn candidates_keep_document_order_across_partial_settlements() {
     d.change(0, ADDED, "ann");
     assert_eq!(d.open(Some(&reach), |_| 4), [7, 11, 512]);
     assert_eq!(d.open(Some(&reach), |_| 3), [2, 7, 11, 23, 512]);
-    d.settle([(11, Outcome::Lacks(vec![other]), 0), (512, Outcome::TooDear(vec![0]), 0)]);
+    d.settle([(11, Outcome::Lacks(vec![other].into()), 0), (512, Outcome::TooDear(vec![0]), 0)]);
     assert!(d.open(None, |_| 0).is_empty());
     assert!(d.lacks(11, &[other]) && d.is_too_dear(512));
     d.change(0, JUDGED, "ann");
@@ -468,7 +515,7 @@ fn candidates_keep_document_order_across_partial_settlements() {
         assert!(d.buys(10).eq([1, 2, 3]));
         assert!(d.buys(512).eq([0]));
     }
-    assert!(d.links.len() < 4 * 511 * 3);
+    assert!(d.plans.len() < 4 * 511 * 3);
 }
 
 #[test]
@@ -593,9 +640,9 @@ fn demand_counts_cross_the_dense_index_boundary() {
     d.add(1, "liquid", &[], &[10000, 4095]);
     d.add(2, "costarring", &[], &[4095, 4096]);
     d.settle([
-        (0, Outcome::Lacks(vec![4095, 4096, 4096, 10000]), 0),
-        (1, Outcome::Lacks(vec![10000, 4095]), 0),
-        (2, Outcome::Lacks(vec![4095, 4096]), 0),
+        (0, Outcome::Lacks(vec![4095, 4096, 4096, 10000].into()), 0),
+        (1, Outcome::Lacks(vec![10000, 4095].into()), 0),
+        (2, Outcome::Lacks(vec![4095, 4096].into()), 0),
     ]);
     assert!(d.of("costarring").eq([2, 0]));
     assert!(d.of("liquid").eq([1]));
@@ -621,7 +668,7 @@ fn owner_survives_plan_changes() {
         d.add(i, if i % 2 == 0 { "costarring" } else { "liquid" }, &[], &[1, 2]);
     }
     for _ in 0..5 {
-        d.settle((0..6).map(|i| (i, Outcome::Lacks(vec![1, 2]), 0)));
+        d.settle((0..6).map(|i| (i, Outcome::Lacks(vec![1, 2].into()), 0)));
         d.settle((0..6).map(|i| (i, Outcome::Solved(vec![3]), 0)));
         assert!(d.of("liquid").eq([5, 3, 1]));
         assert!(d.of("costarring").eq([4, 2, 0]));
@@ -630,4 +677,35 @@ fn owner_survives_plan_changes() {
             assert!(d.buys(i).eq([3]));
         }
     }
+}
+
+#[test]
+fn shared_plans_survive_partial_replacement_and_compaction() {
+    let mut d = Demand::default();
+    for i in 0..512 {
+        d.add(i, if i % 2 == 0 { "a" } else { "b" }, &[], &[0, 1]);
+    }
+    d.settle((0..512).map(|i| (i, Outcome::Lacks(vec![0, 1].into()), 0)));
+    assert_eq!(d.plans.len(), 4);
+    assert_eq!(d.people(|_| true), [(0, 2), (1, 2)]);
+    d.settle([
+        (0, Outcome::Lacks(vec![0].into()), 0),
+        (1, Outcome::Solved(vec![]), 1),
+        (2, Outcome::TooDear(vec![1, 0]), 2),
+        (3, Outcome::Solved(vec![1, 0]), 3),
+    ]);
+    assert_eq!(d.people(|i| i < 4), [(0, 1)]);
+    assert_eq!(d.needs[2].plan, d.needs[3].plan);
+    for i in 0..32 {
+        d.settle([(4, Outcome::Lacks(vec![i; 64].into()), 0)]);
+        assert!(d.lacks(5, &[0, 1]));
+        assert!(d.lacks(4, &[i; 64]));
+        assert!(d.buys(1).next().is_none());
+        assert!(d.is_too_dear(2) && d.is_solved(3));
+        assert!(d.buys(2).eq([1, 0]) && d.buys(3).eq([1, 0]));
+    }
+    d.compact_plans();
+    assert_eq!(d.plans.len(), 74);
+    assert_eq!(d.plans[d.needs[5].plan as usize], 507);
+    assert_eq!(d.plans[d.needs[3].plan as usize], 2);
 }
