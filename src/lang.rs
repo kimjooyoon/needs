@@ -51,6 +51,13 @@ enum Prior {
     Unmet(usize),
 }
 
+pub(crate) struct Impact {
+    number: u32,
+    pub met: [Option<u64>; 2],
+    pub too_dear: Option<u64>,
+    pub lacks: [usize; 2],
+}
+
 pub struct Changed {
     pub need: String,
     pub budget: Option<u64>,
@@ -283,8 +290,8 @@ impl Document {
         Gaps { missing_count, missing, too_dear_count, too_dear }
     }
 
-    pub fn changed(&self) -> Vec<Changed> {
-        let change = |&(index, before): &(usize, Prior)| {
+    pub(crate) fn impacts(&self) -> impl Iterator<Item = Impact> {
+        self.before.iter().filter_map(|&(index, before)| {
             let old_cost = if let Prior::Met(cost) = before { Some(cost) } else { None };
             let old_count = if let Prior::Unmet(count) = before { count } else { 0 };
             let met = [old_cost, self.demand.is_solved(index).then(|| self.plan_cost(index))];
@@ -292,12 +299,22 @@ impl Document {
             if met[0] == met[1] && lacks[0] == lacks[1] && !matches!(before, Prior::New) {
                 return None;
             }
-            let name = |s: &Statement, _| (!s.retracted).then(|| (s.name.to_string(), s.budget));
-            let (need, budget) = self.show(self.demand.number(index), name)??;
+            let number = self.demand.number(index);
+            if self.retracted[number as usize] != 0 {
+                return None;
+            }
             let too_dear = self.demand.is_too_dear(index).then(|| self.plan_cost(index));
-            Some(Changed { need, budget, met, too_dear, lacks })
-        };
-        self.before.iter().filter_map(change).collect()
+            Some(Impact { number, met, too_dear, lacks })
+        })
+    }
+
+    pub(crate) fn describe(&self, impact: &Impact) -> Option<Changed> {
+        let (need, budget) = self.show(impact.number, |s, _| (s.name.to_string(), s.budget))?;
+        Some(Changed { need, budget, met: impact.met, too_dear: impact.too_dear, lacks: impact.lacks })
+    }
+
+    pub fn changed(&self) -> Vec<Changed> {
+        self.impacts().filter_map(|impact| self.describe(&impact)).collect()
     }
 
     fn plan_cost(&self, need: usize) -> u64 {

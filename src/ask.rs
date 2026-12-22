@@ -1,7 +1,6 @@
 use lines::{Question, Tool, Value, json};
 
 use std::cell::RefCell;
-use std::cmp::Ordering;
 use std::collections::HashMap;
 
 use crate::lang::{Changed, Document, Statement};
@@ -158,29 +157,49 @@ fn gaps(document: &Document, _: &str) -> Result<Value, String> {
 }
 
 fn diff(document: &Document, _: &str) -> Result<Value, String> {
-    let changed = document.changed();
-    let of = |look: &dyn Fn(&Changed) -> Option<Value>| {
-        let all: Vec<Value> = changed.iter().filter_map(look).collect();
-        json!({"count": all.len(), "first": all[..all.len().min(SHOWN)]})
-    };
-    let moves = |c: &Changed, wanted: Ordering| match c.met {
-        [Some(was), Some(now)] if now.cmp(&was) == wanted => Some(json!({"need": c.need, "was": was, "now": now})),
-        _ => None,
-    };
-    let unmet = |c: &Changed| c.met == [None, None];
-    let saved: i64 = changed.iter().filter_map(|c| Some(c.met[0]? as i64 - c.met[1]? as i64)).sum();
-    let answer = json!({
-        "meets": of(&|c| c.met[0].is_none().then_some(json!({"need": c.need, "cost": c.met[1]?, "budget": c.budget}))),
-        "loses": of(&|c| c.met[1].is_none().then_some(json!({"need": c.need, "cost": c.met[0]?}))),
-        "cheaper": of(&|c| moves(c, Ordering::Less)),
-        "dearer": of(&|c| moves(c, Ordering::Greater)),
-        "too_dear": of(&|c| Some(json!({"need": c.need, "cost": c.too_dear?, "budget": c.budget}))),
-        "closer": of(&|c| (unmet(c) && 0 < c.lacks[1] && c.lacks[1] < c.lacks[0]).then_some(json!({"need": c.need, "lacks": c.lacks[1]}))),
-        "saves": saved,
-    });
-    let some = answer.as_object().into_iter().flatten().filter(|(_, part)| part["count"] != 0 && **part != 0);
-    let some: Vec<(String, Value)> = some.map(|(name, part)| (name.clone(), part.clone())).collect();
-    Ok(if some.is_empty() { "nothing changes for the needs".into() } else { Value::Object(some.into_iter().collect()) })
+    let mut groups = HashMap::<&str, (usize, Vec<Value>)>::new();
+    let mut saved = 0i128;
+    for impact in document.impacts() {
+        let item = std::cell::OnceCell::new();
+        let mut record = |group, render: fn(&Changed) -> Value| {
+            let (count, first) = groups.entry(group).or_default();
+            *count += 1;
+            if first.len() < SHOWN
+                && let Some(change) = item.get_or_init(|| document.describe(&impact))
+            {
+                first.push(render(change));
+            }
+        };
+        match impact.met {
+            [None, Some(_)] => record("meets", |c| json!({"need":c.need,"cost":c.met[1],"budget":c.budget})),
+            [Some(_), None] => record("loses", |c| json!({"need":c.need,"cost":c.met[0]})),
+            [Some(was), Some(now)] if was != now => {
+                saved += i128::from(was) - i128::from(now);
+                record(
+                    if now < was { "cheaper" } else { "dearer" },
+                    |c| json!({"need":c.need,"was":c.met[0],"now":c.met[1]}),
+                );
+            }
+            [None, None] if 0 < impact.lacks[1] && impact.lacks[1] < impact.lacks[0] => {
+                record("closer", |c| json!({"need":c.need,"lacks":c.lacks[1]}));
+            }
+            _ => {}
+        }
+        if impact.too_dear.is_some() {
+            record("too_dear", |c| json!({"need":c.need,"cost":c.too_dear,"budget":c.budget}));
+        }
+    }
+    if groups.is_empty() {
+        return Ok("nothing changes for the needs".into());
+    }
+    let mut answer = json!({});
+    for (group, (count, first)) in groups {
+        answer[group] = json!({"count":count,"first":first});
+    }
+    if saved != 0 {
+        answer["saves"] = i64::try_from(saved).map_err(|_| "total savings out of range")?.into();
+    }
+    Ok(answer)
 }
 
 fn show(statement: &Statement) -> Value {
@@ -227,4 +246,50 @@ fn find(document: &Document, words: &str) -> Result<Value, String> {
     let count: usize = parts.iter().map(|(count, _)| count).sum();
     let found: Vec<Value> = parts.into_iter().flat_map(|(_, first)| first).take(SHOWN).collect();
     Ok(json!({"count": count, "found": found}))
+}
+
+#[test]
+fn diff_caps_each_sample_without_truncating_counts_or_savings() {
+    let path = std::env::temp_dir().join(format!("needs-preview-{}", std::process::id()));
+    let mut text = String::from(
+        "product base by m gives x cost=7\nproduct low by m gives y cost=3\nproduct high by m gives y cost=8\n",
+    );
+    for i in 0..SHOWN + 13 {
+        for (prefix, wants, budget) in
+            [("less", "x", 8), ("more", "y", 8), ("over", "y", 5), ("partial", "z k", 4), ("met", "z", 4)]
+        {
+            text += &format!("need {prefix}{i} by a wants {wants} cost<={budget}\n");
+        }
+    }
+    text += "retract less5 by a\n";
+    std::fs::write(&path, &text).unwrap();
+    let mut store = lines::Store::with_keys(path.to_str().unwrap(), "none".into());
+    let doc: Document = store
+        .suppose("diff", "product cheap by m gives x cost=4\nretract low by m\nproduct new by m gives z cost=2\n")
+        .unwrap();
+    let result = diff(&doc, "").unwrap();
+    for (key, prefix) in [
+        ("cheaper", "less"),
+        ("dearer", "more"),
+        ("loses", "over"),
+        ("too_dear", "over"),
+        ("closer", "partial"),
+        ("meets", "met"),
+    ] {
+        let hits = &result[key];
+        assert_eq!(hits["count"], SHOWN + 13 - usize::from(prefix == "less"), "{key}");
+        let first = hits["first"].as_array().unwrap();
+        assert_eq!(first.len(), SHOWN);
+        for (i, item) in first.iter().enumerate() {
+            let expected = i + usize::from(prefix == "less" && i >= 5);
+            assert_eq!(item["need"], format!("{prefix}{expected}"));
+        }
+    }
+    assert_eq!(result["saves"], 3 * (SHOWN as i64 + 12) - 5 * (SHOWN as i64 + 13));
+    assert_eq!(result["loses"]["first"][0]["cost"], 3);
+    assert_eq!(result["too_dear"]["first"][0]["cost"], 8);
+    assert_eq!(result["too_dear"]["first"][0]["budget"], 5);
+    assert_eq!(doc.changed().len(), 5 * (SHOWN + 13) - 1);
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), text);
+    std::fs::remove_file(path).unwrap();
 }
