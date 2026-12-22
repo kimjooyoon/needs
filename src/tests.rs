@@ -198,6 +198,9 @@ fn a_snapshot_forgets_nothing() {
     let file = folder.join("market.needs");
     let mut dice = Dice(5);
     let mut line = |i: u64| {
+        if (9_990..10_010).contains(&i) {
+            return format!("need n{i} by w{} has t4 wants t7 gone1 cost<=9", i % 9);
+        }
         let (a, b, about) = (dice.roll(300), dice.roll(300), dice.roll(i.max(1)));
         match dice.roll(if i > 100 { 8 } else { 4 }) {
             0 | 1 => format!("need n{i} by w{} has t{a} wants t{b} gone{} cost<=9", dice.roll(9), a % 40),

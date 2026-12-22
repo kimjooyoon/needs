@@ -95,19 +95,25 @@ impl Demand {
     }
 
     pub fn add(&mut self, number: u32, by: &str, has: &[u32], wants: &[u32]) {
-        let at = self.things.len() as u32;
-        self.things.extend(has);
-        self.things.extend(wants);
-        let need = self.needs.len() as u32;
-        for &thing in wants {
-            let index = thing as usize;
-            while self.wanted.len() <= index {
-                self.wanted.push([END, 0]);
+        let need = self.needs.len();
+        let (start, split) = if need > 0 && self.need(need - 1) == (has, wants) {
+            let previous = self.needs[need - 1];
+            (previous.has, previous.wants)
+        } else {
+            let at = self.things.len() as u32;
+            self.things.extend(has);
+            self.things.extend(wants);
+            for &thing in wants {
+                let index = thing as usize;
+                while self.wanted.len() <= index {
+                    self.wanted.push([END, 0]);
+                }
+                let [next, count] = self.wanted[index];
+                self.wanted[index] = [self.requests.len() as u32, count + 1];
+                self.requests.push(Link { number: need as u32, next });
             }
-            let [next, count] = self.wanted[index];
-            self.wanted[index] = [self.requests.len() as u32, count + 1];
-            self.requests.push(Link { number: need, next });
-        }
+            (at, if has.is_empty() && wants.is_empty() { END } else { at + has.len() as u32 })
+        };
         let by = hash(by);
         let offset = self.needs.len() % BLOCK;
         if offset == 0 {
@@ -116,15 +122,7 @@ impl Demand {
         let bucket = self.heads.len() - BUCKETS + by as usize % BUCKETS;
         self.previous.push(self.heads[bucket]);
         self.heads[bucket] = offset as u16;
-        self.needs.push(Need {
-            by,
-            number,
-            has: at,
-            wants: at + has.len() as u32,
-            outcome: UNKNOWN,
-            plan: END,
-            horizon: u32::MAX,
-        });
+        self.needs.push(Need { by, number, has: start, wants: split, outcome: UNKNOWN, plan: END, horizon: u32::MAX });
     }
 
     pub fn of(&self, who: &str) -> impl Iterator<Item = usize> {
@@ -169,9 +167,22 @@ impl Demand {
         self.needs[need].number
     }
 
+    fn run_end(&self, need: usize) -> usize {
+        let start = self.needs[need].has;
+        if need + 1 == self.len() || self.needs[need + 1].has != start {
+            need + 1
+        } else {
+            self.needs.partition_point(|n| n.has <= start)
+        }
+    }
+
     pub fn need(&self, need: usize) -> (&[u32], &[u32]) {
         let Need { has, wants, .. } = self.needs[need];
-        let end = if need + 1 < self.needs.len() { self.needs[need + 1].has as usize } else { self.things.len() };
+        if wants == END {
+            return (&[], &[]);
+        }
+        let next = self.run_end(need);
+        let end = if next < self.len() { self.needs[next].has as usize } else { self.things.len() };
         (self.things.slice(has as usize..wants as usize), self.things.slice(wants as usize..end))
     }
 
@@ -192,7 +203,12 @@ impl Demand {
             }
             while at != END {
                 let link = self.requests[at as usize];
-                found.push(link.number as usize);
+                let start = link.number as usize;
+                let run = start..self.run_end(start);
+                if found.len() + run.len() >= limit {
+                    return None;
+                }
+                found.extend(run);
                 at = link.next;
             }
         }
@@ -373,4 +389,41 @@ fn owner_buckets_match_reverse_scans_across_block_edges() {
     }
     assert_eq!(demand.of(&other).count(), demand.len() - expected.len());
     assert_eq!(demand.of("missing").next(), None);
+}
+
+#[test]
+fn shared_lists_keep_exact_ranges_and_distinct_owners() {
+    use crate::{Statement, market::Market};
+    let mut market = Market::default();
+    market.add(0, &Statement { gives: vec!["x", "y"], ..Default::default() });
+    for i in 2..258 {
+        assert_eq!(market.number(&format!("g{i}")), i);
+    }
+    let reach = market.reach_of(&[0]);
+    let mut d = Demand::default();
+    let wide: Vec<u32> = (2..258).collect();
+    for i in 0..8192 {
+        d.add(i, "pool", &[], &wide);
+    }
+    assert_eq!((d.things.len(), d.requests.len()), (256, 256));
+    assert_eq!(d.need(4096), (&[][..], wide.as_slice()));
+    for i in 0..5 {
+        d.add(8200 + i, if i % 2 == 0 { "ann" } else { "bob" }, &[2], &[0, 1]);
+    }
+    d.add(8300, "ann", &[2, 0], &[1]);
+    d.add(8301, "bob", &[], &[]);
+    d.add(8302, "bob", &[], &[1, 0]);
+    assert_eq!(d.need(8191).1, wide);
+    assert_eq!(d.need(8195), (&[2][..], &[0, 1][..]));
+    assert_eq!(d.need(8197), (&[2, 0][..], &[1][..]));
+    assert_eq!(d.need(8198), (&[][..], &[][..]));
+    assert_eq!(d.need(8199).1, [1, 0]);
+    d.settle((0..8200).map(|i| (i, Outcome::Solved(vec![i as u32]), 3)));
+    assert_eq!(d.candidates(&reach).unwrap(), [8192, 8193, 8194, 8195, 8196, 8197, 8199]);
+    d.change(0, JUDGED, "ann");
+    assert_eq!(d.open(Some(&reach), |_| 0), [8192, 8194, 8196, 8197]);
+    for i in 0..1000 {
+        d.add(8400 + i, "bob", &[], &[1, 0]);
+    }
+    assert!(d.candidates(&reach).is_none());
 }
