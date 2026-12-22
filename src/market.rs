@@ -78,6 +78,41 @@ pub struct Plan {
 
 type Best = HashMap<u32, (u64, Option<u32>)>;
 
+#[derive(Clone)]
+#[cfg_attr(test, derive(Debug, PartialEq))]
+pub enum MissingIds {
+    Inline { ids: [u32; 3], len: u8 },
+    Shared(std::sync::Arc<[u32]>),
+}
+
+impl FromIterator<u32> for MissingIds {
+    fn from_iter<T: IntoIterator<Item = u32>>(source: T) -> Self {
+        let mut iter = source.into_iter();
+        let mut ids = [0; 3];
+        for (i, slot) in ids.iter_mut().enumerate() {
+            let Some(id) = iter.next() else {
+                return Self::Inline { ids, len: i as u8 };
+            };
+            *slot = id;
+        }
+        match iter.next() {
+            None => Self::Inline { ids, len: 3 },
+            Some(next) => Self::Shared(ids.into_iter().chain([next]).chain(iter).collect()),
+        }
+    }
+}
+
+impl std::ops::Deref for MissingIds {
+    type Target = [u32];
+
+    fn deref(&self) -> &[u32] {
+        match self {
+            Self::Inline { ids, len } => &ids[..*len as usize],
+            Self::Shared(ids) => ids,
+        }
+    }
+}
+
 pub struct Walk<'a> {
     market: &'a Market,
     seen: Vec<bool>,
@@ -94,7 +129,7 @@ impl Walk<'_> {
         &mut self,
         has: impl Iterator<Item = u32> + Clone,
         wants: impl Iterator<Item = u32>,
-    ) -> Option<Vec<u32>> {
+    ) -> Option<MissingIds> {
         if !self.base_complete {
             return None;
         }
@@ -118,7 +153,7 @@ impl Walk<'_> {
         if !self.complete {
             return None;
         }
-        let lacking: Vec<_> = wants.filter(|thing| !self.seen[*thing as usize]).collect();
+        let lacking: MissingIds = wants.filter(|thing| !self.seen[*thing as usize]).collect();
         (!lacking.is_empty()).then_some(lacking)
     }
 
@@ -893,9 +928,9 @@ fn reach_is_reused_only_for_identical_inputs_in_one_market() {
         assert_eq!(walk.lacking([key, other].into_iter(), [report].into_iter()), None);
     }
     assert!(!walk.complete);
-    assert_eq!(walk.lacking([].into_iter(), [report].into_iter()), Some(vec![report]));
+    assert_eq!(walk.lacking([].into_iter(), [report].into_iter()), Some([report].into_iter().collect()));
     m.judge(gated, "alice", (12, false), true);
-    assert_eq!(m.walk().lacking([key].into_iter(), [report, other].into_iter()), Some(vec![other]));
+    assert_eq!(m.walk().lacking([key].into_iter(), [report, other].into_iter()), Some([other].into_iter().collect()));
     let mut walk = m.walk();
     for n in 0..256 {
         let has = [key, access, report, other, source, key, source, other]
@@ -909,11 +944,29 @@ fn reach_is_reused_only_for_identical_inputs_in_one_market() {
             .collect::<Vec<_>>();
         assert_eq!(
             walk.lacking(has, [key, access, report, other, source].into_iter()),
-            (!expected.is_empty()).then_some(expected)
+            (!expected.is_empty()).then(|| expected.into_iter().collect())
         );
     }
     m.judge(root, "alice", (13, false), false);
     let mut walk = m.walk();
     assert_eq!(walk.lacking([].into_iter(), [other].into_iter()), None);
     assert_eq!(walk.lacking([key].into_iter(), [other].into_iter()), None);
+}
+
+#[test]
+fn missing_ids_preserve_order_across_storage_boundary() {
+    for len in [0, 1, 2, 3, 4, 5, 1024] {
+        let expected: Vec<_> = [0, 65536, 0, u32::MAX, 1].into_iter().cycle().take(len).collect();
+        let ids: MissingIds = expected.iter().copied().collect();
+        assert_eq!(matches!(ids, MissingIds::Inline { .. }), len <= 3);
+        let copy = ids.clone();
+        if len > 3 {
+            assert_eq!(ids.as_ptr(), copy.as_ptr());
+        }
+        drop(ids);
+        assert_eq!(&*copy, expected);
+    }
+    assert!(
+        std::mem::size_of::<crate::demand::Outcome>() <= std::mem::size_of::<Vec<u32>>() + std::mem::size_of::<usize>()
+    );
 }

@@ -126,7 +126,7 @@ struct Link {
 pub enum Outcome {
     Solved(Vec<u32>),
     TooDear(Vec<u32>),
-    Lacks(std::sync::Arc<[u32]>),
+    Lacks(crate::market::MissingIds),
 }
 
 pub(crate) fn hash(who: &str) -> u32 {
@@ -448,7 +448,7 @@ impl Demand {
         }
     }
 
-    fn items(&self, need: usize, missing: bool) -> impl Iterator<Item = u32> {
+    fn items(&self, need: usize, missing: bool) -> impl ExactSizeIterator<Item = u32> {
         let entry = &self.needs[need];
         let items = if (entry.kind() == LACKS) != missing || entry.plan == END {
             &[][..]
@@ -464,6 +464,11 @@ impl Demand {
         self.items(need, false)
     }
 
+    pub fn is_unknown(&self, need: usize) -> bool {
+        self.needs[need].kind() == UNKNOWN
+    }
+
+    #[cfg(test)]
     pub fn known(&self, need: usize) -> Option<Outcome> {
         match self.needs[need].kind() {
             UNKNOWN => None,
@@ -473,7 +478,7 @@ impl Demand {
         }
     }
 
-    pub fn lacking(&self, need: usize) -> impl Iterator<Item = u32> {
+    pub fn lacking(&self, need: usize) -> impl ExactSizeIterator<Item = u32> {
         self.items(need, true)
     }
 
@@ -505,7 +510,7 @@ fn candidates_keep_document_order_across_partial_settlements() {
     d.change(0, ADDED, "ann");
     assert_eq!(d.open(Some(&reach), |_| 4), [7, 11, 512]);
     assert_eq!(d.open(Some(&reach), |_| 3), [2, 7, 11, 23, 512]);
-    d.settle([(11, Outcome::Lacks(vec![other].into()), 0), (512, Outcome::TooDear(vec![0]), 0)]);
+    d.settle([(11, Outcome::Lacks([other].into_iter().collect()), 0), (512, Outcome::TooDear(vec![0]), 0)]);
     assert!(d.open(None, |_| 0).is_empty());
     assert!(d.lacks(11, &[other]) && d.is_too_dear(512));
     d.change(0, JUDGED, "ann");
@@ -640,9 +645,9 @@ fn demand_counts_cross_the_dense_index_boundary() {
     d.add(1, "liquid", &[], &[10000, 4095]);
     d.add(2, "costarring", &[], &[4095, 4096]);
     d.settle([
-        (0, Outcome::Lacks(vec![4095, 4096, 4096, 10000].into()), 0),
-        (1, Outcome::Lacks(vec![10000, 4095].into()), 0),
-        (2, Outcome::Lacks(vec![4095, 4096].into()), 0),
+        (0, Outcome::Lacks([4095, 4096, 4096, 10000].into_iter().collect()), 0),
+        (1, Outcome::Lacks([10000, 4095].into_iter().collect()), 0),
+        (2, Outcome::Lacks([4095, 4096].into_iter().collect()), 0),
     ]);
     assert!(d.of("costarring").eq([2, 0]));
     assert!(d.of("liquid").eq([1]));
@@ -668,7 +673,7 @@ fn owner_survives_plan_changes() {
         d.add(i, if i % 2 == 0 { "costarring" } else { "liquid" }, &[], &[1, 2]);
     }
     for _ in 0..5 {
-        d.settle((0..6).map(|i| (i, Outcome::Lacks(vec![1, 2].into()), 0)));
+        d.settle((0..6).map(|i| (i, Outcome::Lacks([1, 2].into_iter().collect()), 0)));
         d.settle((0..6).map(|i| (i, Outcome::Solved(vec![3]), 0)));
         assert!(d.of("liquid").eq([5, 3, 1]));
         assert!(d.of("costarring").eq([4, 2, 0]));
@@ -685,11 +690,11 @@ fn shared_plans_survive_partial_replacement_and_compaction() {
     for i in 0..512 {
         d.add(i, if i % 2 == 0 { "a" } else { "b" }, &[], &[0, 1]);
     }
-    d.settle((0..512).map(|i| (i, Outcome::Lacks(vec![0, 1].into()), 0)));
+    d.settle((0..512).map(|i| (i, Outcome::Lacks([0, 1].into_iter().collect()), 0)));
     assert_eq!(d.plans.len(), 4);
     assert_eq!(d.people(|_| true), [(0, 2), (1, 2)]);
     d.settle([
-        (0, Outcome::Lacks(vec![0].into()), 0),
+        (0, Outcome::Lacks([0].into_iter().collect()), 0),
         (1, Outcome::Solved(vec![]), 1),
         (2, Outcome::TooDear(vec![1, 0]), 2),
         (3, Outcome::Solved(vec![1, 0]), 3),
@@ -697,7 +702,7 @@ fn shared_plans_survive_partial_replacement_and_compaction() {
     assert_eq!(d.people(|i| i < 4), [(0, 1)]);
     assert_eq!(d.needs[2].plan, d.needs[3].plan);
     for i in 0..32 {
-        d.settle([(4, Outcome::Lacks(vec![i; 64].into()), 0)]);
+        d.settle([(4, Outcome::Lacks([i; 64].into_iter().collect()), 0)]);
         assert!(d.lacks(5, &[0, 1]));
         assert!(d.lacks(4, &[i; 64]));
         assert!(d.buys(1).next().is_none());

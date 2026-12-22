@@ -8,7 +8,7 @@ use lines::{Array, Part, Signer, Table, Text};
 
 use crate::ask::Known;
 use crate::demand::{ADDED, Demand, JUDGED, Outcome, RETRACTED};
-use crate::market::{Market, Plan};
+use crate::market::{Market, MissingIds, Plan};
 use crate::names::{EVIDENCE_RANK, KINDS, LEVELS};
 
 #[derive(Debug, Default, Clone, PartialEq)]
@@ -41,7 +41,14 @@ pub struct Document {
     about: Array<[u32; 2]>,
     market: Market,
     demand: Demand,
-    before: Vec<(usize, Option<Outcome>)>,
+    before: Vec<(usize, Prior)>,
+}
+
+#[derive(Clone, Copy)]
+enum Prior {
+    New,
+    Met(u64),
+    Unmet(usize),
 }
 
 pub struct Changed {
@@ -155,7 +162,7 @@ impl Document {
         })
     }
 
-    fn outcomes(&self, needs: &[usize]) -> Vec<(usize, Outcome, u64)> {
+    fn outcomes(&self, needs: &[usize]) -> Vec<Vec<(usize, Outcome, u64)>> {
         if needs.is_empty() {
             return Vec::new();
         }
@@ -171,7 +178,7 @@ impl Document {
         };
         let work = |needs: &[usize]| -> Vec<_> {
             let mut walk = self.market.walk();
-            let mut last: Option<(u32, std::sync::Arc<[u32]>)> = None;
+            let mut last: Option<(u32, MissingIds)> = None;
             let outcome = |need: &usize| {
                 let number = self.demand.number(*need);
                 if self.retracted[number as usize] != 0 {
@@ -188,15 +195,15 @@ impl Document {
                 let Some(lacking) = walk.lacking(has, wants) else {
                     return self.show(number, |s, _| plan(*need, s));
                 };
-                let (_, lacking) = last.insert((id, lacking.into()));
+                let (_, lacking) = last.insert((id, lacking));
                 (!self.demand.lacks(*need, lacking)).then(|| (*need, Outcome::Lacks(lacking.clone()), u64::MAX))
             };
             needs.iter().filter_map(outcome).collect()
         };
         if needs.len() < 64 {
-            return work(needs);
+            return vec![work(needs)];
         }
-        side_by_side(needs.len(), |share| work(&needs[share])).into_iter().flatten().collect()
+        side_by_side(needs.len(), |share| work(&needs[share]))
     }
 
     fn settle(&mut self, for_diff: bool) -> usize {
@@ -205,10 +212,23 @@ impl Document {
         let open = self.demand.open(reach.as_ref(), |product| self.market.cost(product));
         let outcomes = self.outcomes(&open);
         if for_diff {
-            self.before = outcomes.iter().map(|(need, ..)| (*need, self.demand.known(*need))).collect();
+            self.before = outcomes
+                .iter()
+                .flatten()
+                .map(|&(need, ..)| {
+                    let prior = if self.demand.is_unknown(need) {
+                        Prior::New
+                    } else if self.demand.is_solved(need) {
+                        Prior::Met(self.plan_cost(need))
+                    } else {
+                        Prior::Unmet(self.demand.lacking(need).len())
+                    };
+                    (need, prior)
+                })
+                .collect();
         }
-        if !outcomes.is_empty() || !changed.is_empty() {
-            self.demand.settle(outcomes);
+        if outcomes.iter().any(|batch| !batch.is_empty()) || !changed.is_empty() {
+            self.demand.settle(outcomes.into_iter().flatten());
         }
         open.len() + changed.len()
     }
@@ -252,7 +272,7 @@ impl Document {
         for need in needs().filter(|&i| self.demand.is_too_dear(i)) {
             too_dear_count += 1;
             if too_dear_count <= shown {
-                let cost = self.demand.buys(need).map(|product| self.cost(product)).sum();
+                let cost = self.plan_cost(need);
                 if let Some(Some(item)) =
                     self.show(self.demand.number(need), |s, _| Some((s.name.to_string(), cost, s.budget?)))
                 {
@@ -264,33 +284,30 @@ impl Document {
     }
 
     pub fn changed(&self) -> Vec<Changed> {
-        let cost = |products: &[u32]| products.iter().map(|product| self.cost(*product)).sum::<u64>();
-        let met = |outcome: &Option<Outcome>| match outcome {
-            Some(Outcome::Solved(products)) => Some(cost(products)),
-            _ => None,
-        };
-        let lacks = |outcome: &Option<Outcome>| match outcome {
-            Some(Outcome::Lacks(things)) => things.len(),
-            _ => 0,
-        };
-        let change = |(need, before): &(usize, Option<Outcome>)| {
-            let after = self.demand.known(*need);
-            let too_dear = match &after {
-                Some(Outcome::TooDear(products)) => Some(cost(products)),
-                _ => None,
-            };
+        let change = |&(index, before): &(usize, Prior)| {
+            let old_cost = if let Prior::Met(cost) = before { Some(cost) } else { None };
+            let old_count = if let Prior::Unmet(count) = before { count } else { 0 };
+            let met = [old_cost, self.demand.is_solved(index).then(|| self.plan_cost(index))];
+            let lacks = [old_count, self.demand.lacking(index).len()];
+            if met[0] == met[1] && lacks[0] == lacks[1] && !matches!(before, Prior::New) {
+                return None;
+            }
             let name = |s: &Statement, _| (!s.retracted).then(|| (s.name.to_string(), s.budget));
-            let (need, budget) = self.show(self.demand.number(*need), name)??;
-            let (met, lacks) = ([met(before), met(&after)], [lacks(before), lacks(&after)]);
-            let is_new = before.is_none();
-            let is_changed = met[0] != met[1] || lacks[0] != lacks[1] || is_new;
-            is_changed.then_some(Changed { need, budget, met, too_dear, lacks })
+            let (need, budget) = self.show(self.demand.number(index), name)??;
+            let too_dear = self.demand.is_too_dear(index).then(|| self.plan_cost(index));
+            Some(Changed { need, budget, met, too_dear, lacks })
         };
         self.before.iter().filter_map(change).collect()
     }
 
-    fn cost(&self, product: u32) -> u64 {
-        self.product(product, |s| s.cost).flatten().unwrap_or(0)
+    fn plan_cost(&self, need: usize) -> u64 {
+        self.demand
+            .buys(need)
+            .map(|product| match self.market.cost(product) {
+                u64::MAX => self.product(product, |s| s.cost).flatten().unwrap_or(0),
+                cost => cost,
+            })
+            .sum()
     }
 
     fn product<T>(&self, product: u32, look: impl FnOnce(&Statement) -> T) -> Option<T> {
