@@ -10,7 +10,6 @@ pub struct Demand {
     needs: Array<Need>,
     owners: lines::Map<u32>,
     heads: Array<u32>,
-    previous: Array<u32>,
     things: Array<u8>,
     links: Array<Link>,
     changed: Array<Change>,
@@ -81,9 +80,9 @@ struct Need {
     number: u32,
     offset_words: u32,
     owned: u32,
-    outcome: u32,
+    previous: u32,
     plan: u32,
-    by: u32,
+    owner_and_outcome: u32,
     horizon: u32,
 }
 
@@ -94,9 +93,25 @@ const TOO_DEAR: u32 = 2;
 const LACKS: u32 = 3;
 const SINGLE: u32 = 4;
 
+const TAGS: u32 = 8;
+
 impl Need {
+    fn owner(self) -> u32 {
+        self.owner_and_outcome / TAGS
+    }
+
+    fn outcome(self) -> u32 {
+        self.owner_and_outcome % TAGS
+    }
+
+    fn set_plan(&mut self, tag: u32, plan: u32) {
+        debug_assert!(tag < TAGS);
+        self.owner_and_outcome = (self.owner() * TAGS) | tag;
+        self.plan = plan;
+    }
+
     fn kind(self) -> u32 {
-        self.outcome & !SINGLE
+        self.outcome() & !SINGLE
     }
 }
 
@@ -123,7 +138,6 @@ impl Demand {
         let mut parts: Vec<&mut dyn Part> = vec![
             &mut self.needs,
             &mut self.heads,
-            &mut self.previous,
             &mut self.things,
             &mut self.links,
             &mut self.changed,
@@ -170,13 +184,13 @@ impl Demand {
             self.heads.push(END);
             id
         });
-        self.previous.push(std::mem::replace(&mut self.heads[by as usize], need as u32));
+        let previous = std::mem::replace(&mut self.heads[by as usize], need as u32);
         self.needs.push(Need {
-            by,
+            owner_and_outcome: by.checked_mul(TAGS).expect("owner limit"),
             number,
             offset_words,
             owned: has.len() as u32,
-            outcome: UNKNOWN,
+            previous,
             plan: END,
             horizon: u32::MAX,
         });
@@ -184,7 +198,7 @@ impl Demand {
 
     fn chain(&self, head: u32) -> impl Iterator<Item = usize> {
         std::iter::successors((head != END).then_some(head as usize), |&i| {
-            let prev = self.previous[i];
+            let prev = self.needs[i].previous;
             (prev != END).then_some(prev as usize)
         })
     }
@@ -329,7 +343,7 @@ impl Demand {
             }
             let (has, wants) = self.need(need);
             reach.concerns(has, wants)
-                && (judges.contains(&entry.by)
+                && (judges.contains(&entry.owner())
                     || (entry.kind() == LACKS && (cheapest.is_some() || !removed.is_empty()))
                     || cheapest.is_some_and(|cost| entry.horizon == u32::MAX || cost <= entry.horizon.into())
                     || (!removed.is_empty()
@@ -362,13 +376,13 @@ impl Demand {
             });
             (kind, head)
         };
-        (self.needs[need].outcome, self.needs[need].plan) = (tag, plan);
+        self.needs[need].set_plan(tag, plan);
     }
 
     pub fn settle(&mut self, outcomes: impl IntoIterator<Item = (usize, Outcome, u64)>) {
         for (need, outcome, horizon) in outcomes {
             let old = self.needs[need];
-            if old.outcome & SINGLE == 0 {
+            if old.outcome() & SINGLE == 0 {
                 *self.stale += self.follow(old.plan).count();
             }
             self.keep(need, outcome);
@@ -376,7 +390,7 @@ impl Demand {
         }
         let mut left = Array::default();
         for need in self.unknown() {
-            if self.needs[need].outcome == UNKNOWN {
+            if self.needs[need].kind() == UNKNOWN {
                 left.push(need as u32);
             }
         }
@@ -394,7 +408,7 @@ impl Demand {
     fn items(&self, need: usize, missing: bool) -> impl Iterator<Item = u32> {
         let entry = self.needs[need];
         let head = if (entry.kind() == LACKS) == missing { entry.plan } else { END };
-        let single = entry.outcome & SINGLE != 0;
+        let single = entry.outcome() & SINGLE != 0;
         let one = (single && head != END).then_some(head);
         one.into_iter().chain(self.follow(if single { END } else { head }))
     }
@@ -591,4 +605,29 @@ fn demand_counts_cross_the_dense_index_boundary() {
     let mut kept = d.people(|i| i != 0);
     kept.sort_unstable();
     assert_eq!(kept, [(4095, 2), (4096, 1), (10000, 1)]);
+}
+
+#[test]
+fn owner_survives_plan_changes() {
+    for id in [0, 1, 65536, u32::MAX / TAGS] {
+        let mut n = Need { owner_and_outcome: id * TAGS, previous: END, ..Need::zeroed() };
+        for tag in (0..TAGS).rev() {
+            n.set_plan(tag, 42);
+            assert_eq!((n.owner(), n.outcome(), n.previous, n.plan), (id, tag, END, 42));
+        }
+    }
+    let mut d = Demand::default();
+    for i in 0..6 {
+        d.add(i, if i % 2 == 0 { "costarring" } else { "liquid" }, &[], &[1, 2]);
+    }
+    for _ in 0..5 {
+        d.settle((0..6).map(|i| (i, Outcome::Lacks(vec![1, 2]), 0)));
+        d.settle((0..6).map(|i| (i, Outcome::Solved(vec![3]), 0)));
+        assert!(d.of("liquid").eq([5, 3, 1]));
+        assert!(d.of("costarring").eq([4, 2, 0]));
+        for i in 0..6 {
+            assert_eq!(d.needs[i].owner(), i as u32 % 2);
+            assert!(d.buys(i).eq([3]));
+        }
+    }
 }
