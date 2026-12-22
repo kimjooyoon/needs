@@ -207,33 +207,67 @@ impl Demand {
         self.chain(self.owners.get(who).map_or(END, |id| self.heads[id as usize]))
     }
 
-    pub fn people(&self, active: impl Fn(usize) -> bool) -> Vec<(u32, usize)> {
+    pub fn new_missing(&self, need: usize, active: impl Fn(usize) -> bool, budget: &mut usize) -> Option<HashSet<u32>> {
+        *budget = budget.checked_sub(self.lacking(need).len())?;
+        let mut added: HashSet<_> = self.lacking(need).collect();
+        for older in self.chain(self.needs[need].previous) {
+            if added.is_empty() {
+                break;
+            }
+            *budget = budget.checked_sub(1)?;
+            if active(older) {
+                *budget = budget.checked_sub(self.lacking(older).len())?;
+                for item in self.lacking(older) {
+                    added.remove(&item);
+                }
+            }
+        }
+        Some(added)
+    }
+
+    pub fn people(&self, active: impl Fn(usize) -> bool) -> (Vec<(u32, usize)>, usize) {
+        let mut too_dear = 0;
         let mut common = vec![(END, 0u32); self.wanted.len().min(4096)];
         let mut counts = std::collections::HashMap::new();
-        for owner in 0..self.heads.len() {
+        let mut owners = (0..self.heads.len()).peekable();
+        while let Some(owner) = owners.next() {
             let mut previous = None;
             for need in self.chain(self.heads[owner]).filter(|&i| active(i)) {
                 let entry = self.needs[need];
+                too_dear += usize::from(entry.kind() == TOO_DEAR);
                 if entry.kind() != LACKS || previous == Some((entry.outcome(), entry.plan)) {
                     continue;
                 }
                 previous = Some((entry.outcome(), entry.plan));
+                let mut copies = 1;
+                if entry.previous == END && need == self.heads[owner] as usize {
+                    while let Some(&next) = owners.peek() {
+                        let index = self.heads[next] as usize;
+                        let other = self.needs[index];
+                        if other.previous != END || other.outcome() != entry.outcome() || other.plan != entry.plan {
+                            break;
+                        }
+                        copies += u32::from(active(index));
+                        owners.next();
+                    }
+                }
                 for thing in self.lacking(need) {
                     let (last, count) =
                         common.get_mut(thing as usize).unwrap_or_else(|| counts.entry(thing).or_insert((END, 0)));
                     if *last != owner as u32 {
                         *last = owner as u32;
-                        *count += 1;
+                        *count += copies;
                     }
                 }
             }
         }
-        common
+        let people = common
             .into_iter()
             .enumerate()
             .filter_map(|(id, (_, n))| (n > 0).then_some((id as u32, n as usize)))
             .chain(counts.into_iter().map(|(id, (_, n))| (id, n as usize)))
-            .collect()
+            .collect();
+        (people, too_dear)
     }
 
     pub fn is_solved(&self, need: usize) -> bool {
@@ -651,10 +685,10 @@ fn demand_counts_cross_the_dense_index_boundary() {
     ]);
     assert!(d.of("costarring").eq([2, 0]));
     assert!(d.of("liquid").eq([1]));
-    let mut all = d.people(|_| true);
+    let mut all = d.people(|_| true).0;
     all.sort_unstable();
     assert_eq!(all, [(4095, 2), (4096, 1), (10000, 2)]);
-    let mut kept = d.people(|i| i != 0);
+    let mut kept = d.people(|i| i != 0).0;
     kept.sort_unstable();
     assert_eq!(kept, [(4095, 2), (4096, 1), (10000, 1)]);
 }
@@ -692,14 +726,14 @@ fn shared_plans_survive_partial_replacement_and_compaction() {
     }
     d.settle((0..512).map(|i| (i, Outcome::Lacks([0, 1].into_iter().collect()), 0)));
     assert_eq!(d.plans.len(), 4);
-    assert_eq!(d.people(|_| true), [(0, 2), (1, 2)]);
+    assert_eq!(d.people(|_| true).0, [(0, 2), (1, 2)]);
     d.settle([
         (0, Outcome::Lacks([0].into_iter().collect()), 0),
         (1, Outcome::Solved(vec![]), 1),
         (2, Outcome::TooDear(vec![1, 0]), 2),
         (3, Outcome::Solved(vec![1, 0]), 3),
     ]);
-    assert_eq!(d.people(|i| i < 4), [(0, 1)]);
+    assert_eq!(d.people(|i| i < 4).0, [(0, 1)]);
     assert_eq!(d.needs[2].plan, d.needs[3].plan);
     for i in 0..32 {
         d.settle([(4, Outcome::Lacks([i; 64].into_iter().collect()), 0)]);

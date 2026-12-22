@@ -42,6 +42,7 @@ pub struct Document {
     market: Market,
     demand: Demand,
     before: Vec<(usize, Prior)>,
+    totals: std::sync::OnceLock<GapTotals>,
 }
 
 #[derive(Clone, Copy)]
@@ -64,6 +65,14 @@ pub struct Changed {
     pub met: [Option<u64>; 2],
     pub too_dear: Option<u64>,
     pub lacks: [usize; 2],
+}
+
+const MAX_GAP_IDS: usize = 4096;
+
+struct GapTotals {
+    through: usize,
+    counts: Vec<u32>,
+    too_dear: usize,
 }
 
 pub struct Gaps {
@@ -236,14 +245,64 @@ impl Document {
         }
         if outcomes.iter().any(|batch| !batch.is_empty()) || !changed.is_empty() {
             self.demand.settle(outcomes.into_iter().flatten());
+            if !changed.is_empty() || !self.extend_totals(&open) {
+                self.totals.take();
+            }
         }
         open.len() + changed.len()
+    }
+
+    fn extend_totals(&mut self, open: &[usize]) -> bool {
+        let Some(totals) = self.totals.get_mut() else { return true };
+        if open.len() > 64 || open.iter().any(|&i| i < totals.through && !self.demand.is_unknown(i)) {
+            return false;
+        }
+        let active = |i| self.retracted[self.demand.number(i) as usize] == 0;
+        let mut budget = MAX_GAP_IDS * 2;
+        for i in (totals.through..self.demand.len()).filter(|&i| active(i)) {
+            totals.too_dear += usize::from(self.demand.is_too_dear(i));
+            let Some(added) = self.demand.new_missing(i, active, &mut budget) else { return false };
+            for id in added {
+                let at = id as usize;
+                if at >= MAX_GAP_IDS {
+                    return false;
+                }
+                if at >= totals.counts.len() {
+                    totals.counts.resize(at + 1, 0);
+                }
+                totals.counts[at] += 1;
+            }
+        }
+        totals.through = self.demand.len();
+        true
+    }
+
+    fn gap_counts(&self) -> (Vec<(u32, usize)>, usize) {
+        if let Some(totals) = self.totals.get() {
+            let people = totals
+                .counts
+                .iter()
+                .enumerate()
+                .filter_map(|(i, &n)| (n > 0).then_some((i as u32, n as usize)))
+                .collect();
+            return (people, totals.too_dear);
+        }
+        let (people, too_dear) = self.demand.people(|i| self.retracted[self.demand.number(i) as usize] == 0);
+        let width = people.iter().map(|&(id, _)| id as usize + 1).max().unwrap_or(0);
+        if width <= MAX_GAP_IDS {
+            let mut counts = vec![0; width];
+            for &(id, n) in &people {
+                counts[id as usize] = n as u32;
+            }
+            let _ = self.totals.set(GapTotals { through: self.demand.len(), counts, too_dear });
+        }
+        (people, too_dear)
     }
 
     pub fn gaps(&self, shown: usize, each: usize) -> Gaps {
         let active = |need| self.retracted[self.demand.number(need) as usize] == 0;
         let needs = || (0..self.demand.len()).filter(|&i| active(i));
-        let mut most = self.demand.people(active);
+        let (mut most, too_dear_count) = self.gap_counts();
         let missing_count = most.len();
         let rank = |(thing, count): &(u32, usize)| (Reverse(*count), *thing);
         if shown < missing_count {
@@ -274,17 +333,13 @@ impl Document {
                 }
             }
         }
-        let mut too_dear_count = 0;
         let mut too_dear = Vec::new();
-        for need in needs().filter(|&i| self.demand.is_too_dear(i)) {
-            too_dear_count += 1;
-            if too_dear_count <= shown {
-                let cost = self.plan_cost(need);
-                if let Some(Some(item)) =
-                    self.show(self.demand.number(need), |s, _| Some((s.name.to_string(), cost, s.budget?)))
-                {
-                    too_dear.push(item);
-                }
+        for need in needs().filter(|&i| self.demand.is_too_dear(i)).take(shown.min(too_dear_count)) {
+            let cost = self.plan_cost(need);
+            if let Some(Some(item)) =
+                self.show(self.demand.number(need), |s, _| Some((s.name.to_string(), cost, s.budget?)))
+            {
+                too_dear.push(item);
             }
         }
         Gaps { missing_count, missing, too_dear_count, too_dear }
@@ -474,6 +529,7 @@ impl lines::Document for Document {
             market: Market::default(),
             demand: Demand::default(),
             before: Vec::new(),
+            totals: Default::default(),
         }
     }
 
@@ -516,6 +572,7 @@ impl lines::Document for Document {
         }
         if statement.kind == "retract" {
             let number = self.number(statement.name).ok_or("the file changed meanwhile")?;
+            self.totals.take();
             let target_line = self.text.line(self.starts[number as usize].into()).map_err(|e| e.to_string())?;
             if std::mem::replace(&mut self.retracted[number as usize], 1) == 0
                 && let Some(target) = parse_line(&target_line)?
@@ -715,4 +772,74 @@ fn wide_listings_match_full_parsing_including_fallbacks() {
         doc.product(doc.market.product(start), |s| assert_eq!(s, &expected)).unwrap();
         start += line.len() as u64 + 1;
     }
+}
+
+#[test]
+fn gap_totals_follow_appends_and_rebuild_after_invalidations() {
+    use lines::Document as _;
+    let mut doc = Document::new(Text::Memory(String::new()));
+    let mut text = String::new();
+    let mut apply = |batch: &str, kept: bool| {
+        let mut at = text.len() as u64;
+        text.push_str(batch);
+        *doc.text() = Text::Memory(text.clone());
+        for line in batch.lines() {
+            doc.add(at, line).unwrap();
+            at += line.len() as u64 + 1;
+        }
+        doc.prepare("gaps").unwrap();
+        assert_eq!(doc.totals.get().is_some(), kept);
+        let mut fresh = Document::new(Text::Memory(text.clone()));
+        Text::Memory(text.clone()).lines(0..u64::MAX, |at, line| fresh.add(at, line).unwrap()).unwrap();
+        fresh.prepare("gaps").unwrap();
+        let summary = |d: &Document| {
+            let g = d.gaps(100, 10);
+            (
+                g.missing_count,
+                g.too_dear_count,
+                g.missing.into_iter().map(|m| (m.thing, m.people, m.needs)).collect::<Vec<_>>(),
+                g.too_dear,
+            )
+        };
+        assert_eq!(summary(&doc), summary(&fresh));
+        assert_eq!(doc.gaps(0, 0).missing_count, fresh.gaps(0, 0).missing_count);
+    };
+    apply("product p by m gives paid cost=5\nneed a by ann wants x y\n", false);
+    apply(
+        "need b by ann wants y z\nneed c by bob wants z\nneed d by bob wants z x\nneed e by cy wants paid cost<=1\n",
+        true,
+    );
+    apply("retract b by ann\n", false);
+    apply("need f by ann wants z x\n", true);
+    apply("product q by m gives z cost=1\n", false);
+    apply("retract q by m\n", false);
+    apply("retract e by cy\n", false);
+    let batch = |n: usize, prefix: &str| {
+        (0..n).map(|i| format!("need {prefix}{i} by {prefix}agent{i} wants x z\n")).collect::<String>()
+    };
+    apply(&batch(64, "small"), true);
+    apply(&batch(65, "large"), false);
+    apply("retract small9 by smallagent9\nretract large63 by largeagent63\n", false);
+    apply("need next by largeagent63 wants z\n", true);
+}
+
+#[test]
+fn gap_updates_bound_owner_history_and_sparse_storage() {
+    use lines::Document as _;
+    let mut doc = Document::new(Text::Memory(String::new()));
+    let mut append = |line: &str| {
+        let Text::Memory(text) = doc.text() else { unreachable!() };
+        let at = text.len();
+        text.push_str(line);
+        text.push('\n');
+        doc.add(at as u64, line).unwrap();
+        doc.prepare("gaps").unwrap();
+        let kept = doc.totals.get().is_some();
+        let n = doc.gaps(0, 0).missing_count;
+        (kept, n, doc.totals.get().is_some())
+    };
+    let goals = (0..MAX_GAP_IDS).map(|i| format!("g{i}")).collect::<Vec<_>>().join(" ");
+    assert_eq!(append(&format!("need a by ann wants {goals}")), (false, MAX_GAP_IDS, true));
+    assert_eq!(append(&format!("need b by ann wants {goals}")), (false, MAX_GAP_IDS, true));
+    assert_eq!(append("need c by cy wants extra"), (false, MAX_GAP_IDS + 1, false));
 }
