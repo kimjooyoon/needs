@@ -13,11 +13,53 @@ pub struct Demand {
     things: Array<u32>,
     links: Array<Link>,
     changed: Array<Change>,
-    wanted: Array<[u32; 2]>,
+    wanted: Array<Posting>,
     requests: Array<Link>,
     settled: Whole<usize>,
     pending: Array<u32>,
     stale: Whole<usize>,
+}
+
+#[derive(Clone, Copy, Pod, Zeroable)]
+#[repr(C)]
+struct Posting {
+    first: u32,
+    mask: u32,
+    next: u32,
+    count: u32,
+}
+
+impl Posting {
+    fn add(&mut self, need: u32, older: &mut Array<Link>) {
+        let bit = need - self.first;
+        if self.mask == 0 || bit >= u32::BITS {
+            if self.mask != 0 {
+                older.push(Link { number: self.first, next: self.next });
+                if self.mask != 1 {
+                    older.push(Link { number: END, next: self.mask });
+                }
+                self.next = (older.len() - 1) as u32;
+            }
+            self.first = need;
+            self.mask = 1;
+        } else {
+            self.mask |= 1 << bit;
+        }
+        self.count += 1;
+    }
+
+    fn previous(&mut self, older: &Array<Link>) -> bool {
+        if self.next == END {
+            return false;
+        }
+        let at = self.next as usize;
+        let link = older[at];
+        let (link, mask) = if link.number == END { (older[at - 1], link.next) } else { (link, 1) };
+        self.first = link.number;
+        self.mask = mask;
+        self.next = link.next;
+        true
+    }
 }
 
 #[derive(Clone, Copy, Pod, Zeroable)]
@@ -106,11 +148,9 @@ impl Demand {
             for &thing in wants {
                 let index = thing as usize;
                 while self.wanted.len() <= index {
-                    self.wanted.push([END, 0]);
+                    self.wanted.push(Posting { first: 0, mask: 0, next: END, count: 0 });
                 }
-                let [next, count] = self.wanted[index];
-                self.wanted[index] = [self.requests.len() as u32, count + 1];
-                self.requests.push(Link { number: need as u32, next });
+                self.wanted[index].add(need as u32, &mut self.requests);
             }
             (at, if has.is_empty() && wants.is_empty() { END } else { at + has.len() as u32 })
         };
@@ -197,19 +237,23 @@ impl Demand {
         }
         let mut found: Vec<_> = self.unknown().collect();
         for thing in reach.affected(self.wanted.len()) {
-            let [mut at, count] = self.wanted[thing];
-            if found.len() + count as usize >= limit {
+            let mut link = self.wanted[thing];
+            if found.len() + link.count as usize >= limit {
                 return None;
             }
-            while at != END {
-                let link = self.requests[at as usize];
-                let start = link.number as usize;
-                let run = start..self.run_end(start);
-                if found.len() + run.len() >= limit {
-                    return None;
+            loop {
+                while link.mask != 0 {
+                    let start = (link.first + link.mask.trailing_zeros()) as usize;
+                    let run = start..self.run_end(start);
+                    if found.len() + run.len() >= limit {
+                        return None;
+                    }
+                    found.extend(run);
+                    link.mask &= link.mask - 1;
                 }
-                found.extend(run);
-                at = link.next;
+                if !link.previous(&self.requests) {
+                    break;
+                }
             }
         }
         found.sort_unstable();
@@ -405,7 +449,8 @@ fn shared_lists_keep_exact_ranges_and_distinct_owners() {
     for i in 0..8192 {
         d.add(i, "pool", &[], &wide);
     }
-    assert_eq!((d.things.len(), d.requests.len()), (256, 256));
+    assert_eq!((d.things.len(), d.requests.len()), (256, 0));
+    assert_eq!(d.wanted[2].mask, 1);
     assert_eq!(d.need(4096), (&[][..], wide.as_slice()));
     for i in 0..5 {
         d.add(8200 + i, if i % 2 == 0 { "ann" } else { "bob" }, &[2], &[0, 1]);
@@ -426,4 +471,29 @@ fn shared_lists_keep_exact_ranges_and_distinct_owners() {
         d.add(8400 + i, "bob", &[], &[1, 0]);
     }
     assert!(d.candidates(&reach).is_none());
+}
+
+#[test]
+fn posting_windows_expand_only_matching_runs() {
+    use crate::{Statement, market::Market};
+    let mut m = Market::default();
+    m.add(0, &Statement { gives: vec!["rare"], ..Default::default() });
+    let common = m.number("common");
+    let reach = m.reach_of(&[0]);
+    let mut d = Demand::default();
+    let hits = [1, 2, 3, 31, 32, 33, 34, 35, 64, 65, 97, 4095, 4096, 4126, 4127, 8191];
+    for i in 0..8192 {
+        let has = if matches!(i, 2 | 33 | 34 | 4096) { &[][..] } else { &[common][..] };
+        let wants = if hits.contains(&i) { &[common, 0][..] } else { &[common][..] };
+        d.add(i as u32, "agent", has, wants);
+    }
+    d.settle((0..d.len()).map(|i| (i, Outcome::Solved(vec![0]), 3)));
+    assert_eq!(d.candidates(&reach).unwrap(), hits);
+    d.change(0, ADDED, "seller");
+    assert_eq!(d.open(Some(&reach), |_| 2), hits);
+    let mut wide = Demand::default();
+    for i in 0..4096 {
+        wide.add(i, "agent", &[i], &[0, 1, 2, 3]);
+    }
+    assert_eq!(wide.requests.len(), (4096 / 32 - 1) * 4 * 2);
 }
