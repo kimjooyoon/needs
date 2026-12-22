@@ -10,7 +10,7 @@ pub struct Demand {
     needs: Array<Need>,
     heads: Array<u16>,
     previous: Array<u16>,
-    things: Array<u32>,
+    things: Array<u8>,
     links: Array<Link>,
     changed: Array<Change>,
     wanted: Array<Posting>,
@@ -78,8 +78,8 @@ pub const JUDGED: u32 = 2;
 #[repr(C)]
 struct Need {
     number: u32,
-    has: u32,
-    wants: u32,
+    offset_words: u32,
+    owned: u32,
     outcome: u32,
     plan: u32,
     by: u32,
@@ -138,13 +138,22 @@ impl Demand {
 
     pub fn add(&mut self, number: u32, by: &str, has: &[u32], wants: &[u32]) {
         let need = self.needs.len();
-        let (start, split) = if need > 0 && self.need(need - 1) == (has, wants) {
-            let previous = self.needs[need - 1];
-            (previous.has, previous.wants)
+        let offset_words = if need > 0 && self.same_list(need - 1, has, wants) {
+            self.needs[need - 1].offset_words
         } else {
-            let at = self.things.len() as u32;
-            self.things.extend(has);
-            self.things.extend(wants);
+            let at = (self.things.len() / 2) as u32;
+            let width = match has.iter().chain(wants).copied().max().unwrap_or(0) {
+                0..=255 => 1,
+                256..=65535 => 2,
+                _ => 4,
+            };
+            if ((has.len() + wants.len()) * width).is_multiple_of(2) {
+                self.things.push(0);
+            }
+            self.things.push(width as u8);
+            for id in has.iter().chain(wants) {
+                self.things.extend(&id.to_le_bytes()[..width]);
+            }
             for &thing in wants {
                 let index = thing as usize;
                 while self.wanted.len() <= index {
@@ -152,7 +161,7 @@ impl Demand {
                 }
                 self.wanted[index].add(need as u32, &mut self.requests);
             }
-            (at, if has.is_empty() && wants.is_empty() { END } else { at + has.len() as u32 })
+            at
         };
         let by = hash(by);
         let offset = self.needs.len() % BLOCK;
@@ -162,7 +171,15 @@ impl Demand {
         let bucket = self.heads.len() - BUCKETS + by as usize % BUCKETS;
         self.previous.push(self.heads[bucket]);
         self.heads[bucket] = offset as u16;
-        self.needs.push(Need { by, number, has: start, wants: split, outcome: UNKNOWN, plan: END, horizon: u32::MAX });
+        self.needs.push(Need {
+            by,
+            number,
+            offset_words,
+            owned: has.len() as u32,
+            outcome: UNKNOWN,
+            plan: END,
+            horizon: u32::MAX,
+        });
     }
 
     pub fn of(&self, who: &str) -> impl Iterator<Item = usize> {
@@ -208,22 +225,35 @@ impl Demand {
     }
 
     fn run_end(&self, need: usize) -> usize {
-        let start = self.needs[need].has;
-        if need + 1 == self.len() || self.needs[need + 1].has != start {
+        let start = self.needs[need].offset_words;
+        if need + 1 == self.len() || self.needs[need + 1].offset_words != start {
             need + 1
         } else {
-            self.needs.partition_point(|n| n.has <= start)
+            self.needs.partition_point(|n| n.offset_words <= start)
         }
     }
 
-    pub fn need(&self, need: usize) -> (&[u32], &[u32]) {
-        let Need { has, wants, .. } = self.needs[need];
-        if wants == END {
-            return (&[], &[]);
+    fn same_list(&self, need: usize, has: &[u32], wants: &[u32]) -> bool {
+        let (owned, requested) = self.need(need);
+        owned.eq(has.iter().copied()) && requested.eq(wants.iter().copied())
+    }
+
+    pub fn need(&self, need: usize) -> (impl Iterator<Item = u32> + '_, impl Iterator<Item = u32> + '_) {
+        fn ids(bytes: &[u8], width: usize) -> impl Iterator<Item = u32> + '_ {
+            bytes.chunks_exact(width).map(|id| match id {
+                [a] => u32::from(*a),
+                [a, b] => u32::from(u16::from_le_bytes([*a, *b])),
+                _ => u32::from_le_bytes(id.try_into().unwrap()),
+            })
         }
+        let Need { offset_words, owned, .. } = self.needs[need];
         let next = self.run_end(need);
-        let end = if next < self.len() { self.needs[next].has as usize } else { self.things.len() };
-        (self.things.slice(has as usize..wants as usize), self.things.slice(wants as usize..end))
+        let end = if next < self.len() { self.needs[next].offset_words as usize * 2 } else { self.things.len() };
+        let row = self.things.slice(offset_words as usize * 2..end);
+        let row = row.strip_prefix(&[0]).unwrap_or(row);
+        let width = row[0] as usize;
+        let (has, wants) = row[1..].split_at(owned as usize * width);
+        (ids(has, width), ids(wants, width))
     }
 
     fn unknown(&self) -> impl Iterator<Item = usize> {
@@ -449,20 +479,20 @@ fn shared_lists_keep_exact_ranges_and_distinct_owners() {
     for i in 0..8192 {
         d.add(i, "pool", &[], &wide);
     }
-    assert_eq!((d.things.len(), d.requests.len()), (256, 0));
+    assert_eq!((d.things.len(), d.requests.len()), (514, 0));
     assert_eq!(d.wanted[2].mask, 1);
-    assert_eq!(d.need(4096), (&[][..], wide.as_slice()));
+    assert!(d.same_list(4096, &[], &wide));
     for i in 0..5 {
         d.add(8200 + i, if i % 2 == 0 { "ann" } else { "bob" }, &[2], &[0, 1]);
     }
     d.add(8300, "ann", &[2, 0], &[1]);
     d.add(8301, "bob", &[], &[]);
     d.add(8302, "bob", &[], &[1, 0]);
-    assert_eq!(d.need(8191).1, wide);
-    assert_eq!(d.need(8195), (&[2][..], &[0, 1][..]));
-    assert_eq!(d.need(8197), (&[2, 0][..], &[1][..]));
-    assert_eq!(d.need(8198), (&[][..], &[][..]));
-    assert_eq!(d.need(8199).1, [1, 0]);
+    assert!(d.need(8191).1.eq(wide));
+    assert!(d.same_list(8195, &[2][..], &[0, 1][..]));
+    assert!(d.same_list(8197, &[2, 0][..], &[1][..]));
+    assert!(d.same_list(8198, &[][..], &[][..]));
+    assert!(d.need(8199).1.eq([1, 0]));
     d.settle((0..8200).map(|i| (i, Outcome::Solved(vec![i as u32]), 3)));
     assert_eq!(d.candidates(&reach).unwrap(), [8192, 8193, 8194, 8195, 8196, 8197, 8199]);
     d.change(0, JUDGED, "ann");
@@ -496,4 +526,37 @@ fn posting_windows_expand_only_matching_runs() {
         wide.add(i, "agent", &[i], &[0, 1, 2, 3]);
     }
     assert_eq!(wide.requests.len(), (4096 / 32 - 1) * 4 * 2);
+}
+
+#[test]
+fn demand_ids_round_trip_width_changes_and_splits() {
+    let mut d = Demand::default();
+    let mut rows = Vec::new();
+    for (max, width) in [(255, 1), (256, 2), (65535, 2), (65536, 4), (0, 1), (u32::MAX, 4)] {
+        for len in 1..=9 {
+            let mut ids = vec![0; len];
+            ids[0] = max;
+            for split in 1..=len {
+                let (has, wants) = ids.split_at(split);
+                let start = d.things.len();
+                d.add(d.len() as u32, "ann", has, wants);
+                assert_eq!(d.things.len() - start, (1 + width * len).next_multiple_of(2));
+                let stored = d.things.len();
+                d.add(d.len() as u32, "bob", has, wants);
+                assert_eq!(d.things.len(), stored);
+                rows.push((has.to_vec(), wants.to_vec()));
+            }
+        }
+    }
+    d.add(d.len() as u32, "ann", &[], &[65536, 65535, 256, 255, 0]);
+    d.add(d.len() as u32, "bob", &[], &[]);
+    for (i, (has, wants)) in rows.iter().enumerate() {
+        for at in [2 * i, 2 * i + 1] {
+            let (a, b) = d.need(at);
+            assert!(a.eq(has.iter().copied()));
+            assert!(b.eq(wants.iter().copied()));
+        }
+    }
+    assert!(d.need(d.len() - 2).1.eq([65536, 65535, 256, 255, 0]));
+    assert!(d.same_list(d.len() - 1, &[], &[]));
 }

@@ -18,9 +18,8 @@ impl Reach {
         (0..end).filter(|&thing| self.after[thing])
     }
 
-    pub fn concerns(&self, has: &[u32], wants: &[u32]) -> bool {
-        let any = |things: &[u32], seen: &[bool]| things.iter().any(|thing| seen[*thing as usize]);
-        any(wants, &self.after) && (self.from_nothing || any(has, &self.before))
+    pub fn concerns(&self, mut has: impl Iterator<Item = u32>, mut wants: impl Iterator<Item = u32>) -> bool {
+        wants.any(|id| self.after[id as usize]) && (self.from_nothing || has.any(|id| self.before[id as usize]))
     }
 }
 
@@ -88,7 +87,7 @@ pub struct Walk<'a> {
 }
 
 impl Walk<'_> {
-    pub fn lacking(&mut self, has: &[u32], wants: &[u32]) -> Option<Vec<u32>> {
+    pub fn lacking(&mut self, has: impl Iterator<Item = u32>, wants: impl Iterator<Item = u32>) -> Option<Vec<u32>> {
         let market = self.market;
         self.round += 1;
         self.things.clear();
@@ -97,7 +96,7 @@ impl Walk<'_> {
                 things.push(thing);
             }
         };
-        has.iter().for_each(|thing| get(&mut self.things, &mut self.seen, self.round, *thing));
+        has.for_each(|thing| get(&mut self.things, &mut self.seen, self.round, thing));
         let mut ready: Vec<u32> = (0..market.sources.len()).map(|at| market.sources[at]).collect();
         loop {
             for number in ready.drain(..) {
@@ -122,8 +121,7 @@ impl Walk<'_> {
                 }
             }
         }
-        let lacking: Vec<u32> =
-            wants.iter().filter(|thing| self.seen[**thing as usize] != self.round).copied().collect();
+        let lacking: Vec<u32> = wants.filter(|thing| self.seen[*thing as usize] != self.round).collect();
         (!lacking.is_empty()).then_some(lacking)
     }
 }
