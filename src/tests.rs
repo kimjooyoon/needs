@@ -1261,12 +1261,18 @@ fn the_time_of_gaps_and_diff() {
                 document.prepare(question).unwrap();
                 times[at].push(start.elapsed().as_secs_f64() * 1e3);
             };
+            let looked =
+                || crate::market::LOOKED.each_ref().map(|count| count.swap(0, std::sync::atomic::Ordering::Relaxed));
+            looked();
             time(&mut document, 0, "gaps");
+            let [looks, given_up] = looked();
             let dear = document.gaps(0, 0).too_dear_count;
             *document.text() = Text::Memory(format!("{text}{more}\n"));
             document.add(text.len() as u64, more).unwrap();
             time(&mut document, 1, "diff");
             if times[1].len() == 9 {
+                println!("measured {name}.looks {looks} looks");
+                println!("measured {name}.given_up {given_up} needs");
                 println!("answered {name} too dear, met by diff = {dear}, {}", document.changed().len());
             }
         }

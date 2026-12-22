@@ -193,6 +193,9 @@ impl Walk<'_> {
 
 const LOOKS: usize = 1 << 16;
 
+#[cfg(test)]
+pub static LOOKED: [std::sync::atomic::AtomicUsize; 2] = [const { std::sync::atomic::AtomicUsize::new(0) }; 2];
+
 struct Offer {
     cost: u64,
     product: u32,
@@ -823,6 +826,10 @@ impl Market {
         };
         fit.set_floor();
         fit.step(mask(&mut goals.iter().copied()), 0, 0);
+        #[cfg(test)]
+        for (count, more) in LOOKED.iter().zip([LOOKS - fit.looks, usize::from(fit.looks == 0)]) {
+            count.fetch_add(more, std::sync::atomic::Ordering::Relaxed);
+        }
         (fit.found, fit.looks > 0)
     }
 
