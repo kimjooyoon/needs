@@ -191,6 +191,98 @@ impl Walk<'_> {
     }
 }
 
+const LOOKS: usize = 1 << 16;
+
+struct Offer {
+    cost: u64,
+    product: u32,
+    takes: u128,
+    gives: u128,
+}
+
+struct Fit {
+    offers: Vec<Offer>,
+    floor: Vec<[u64; 2]>,
+    looks: usize,
+    chosen: Vec<usize>,
+    under: u64,
+    found: Option<(u64, Vec<u32>)>,
+}
+
+fn bits(mut mask: u128) -> impl Iterator<Item = usize> {
+    std::iter::from_fn(move || {
+        let bit = (mask != 0).then(|| mask.trailing_zeros() as usize)?;
+        mask &= mask - 1;
+        Some(bit)
+    })
+}
+
+impl Fit {
+    fn set_floor(&mut self) {
+        let mut is_new = true;
+        while std::mem::take(&mut is_new) {
+            for offer in &self.offers {
+                let inputs = bits(offer.takes).map(|thing| self.floor[thing][0]).max().unwrap_or(0);
+                let cost = offer.cost.saturating_add(inputs);
+                for thing in bits(offer.gives) {
+                    let [all, last] = &mut self.floor[thing];
+                    is_new |= cost < *all;
+                    (*all, *last) = (cost.min(*all), offer.cost.min(*last));
+                }
+            }
+        }
+    }
+
+    fn run(&self) -> (Vec<u32>, u128) {
+        let (mut order, mut owned, mut left) = (Vec::new(), 0, self.chosen.clone());
+        loop {
+            let before = left.len();
+            left.retain(|&at| {
+                let offer = &self.offers[at];
+                let waits = offer.takes & !owned != 0;
+                if !waits {
+                    owned |= offer.gives;
+                    order.push(offer.product);
+                }
+                waits
+            });
+            if left.len() == before {
+                return (order, owned);
+            }
+        }
+    }
+
+    fn step(&mut self, needed: u128, made: u128, cost: u64) {
+        let least = |thing: usize| self.floor[thing][0].max(self.floor[thing][1].saturating_add(cost));
+        let targets = if let Some(thing) = bits(needed & !made).max_by_key(|&thing| least(thing)) {
+            if least(thing) >= self.under {
+                return;
+            }
+            1 << thing
+        } else {
+            let (order, owned) = self.run();
+            if order.len() == self.chosen.len() {
+                self.under = cost;
+                self.found = Some((cost, order));
+                return;
+            }
+            needed & !owned
+        };
+        for at in 0..self.offers.len() {
+            self.looks = self.looks.saturating_sub(1);
+            let Offer { cost: more, takes, gives, .. } = self.offers[at];
+            if self.looks == 0 || cost.saturating_add(more) >= self.under {
+                return;
+            }
+            if gives & targets != 0 && !self.chosen.contains(&at) {
+                self.chosen.push(at);
+                self.step(needed | takes, made | gives, cost + more);
+                self.chosen.pop();
+            }
+        }
+    }
+}
+
 impl Market {
     pub fn walk(&self) -> Walk<'_> {
         let mut walk = Walk {
@@ -455,14 +547,19 @@ impl Market {
         let mut order = self.order(&best, &known);
         let mut cost = order.iter().copied().map(&price).sum();
         let stable_from = need.budget.is_none_or(|limit| cost <= limit).then_some(cost);
-        if known.len() > 1
-            && let Some(budget) = need.budget.filter(|budget| cost > *budget)
-        {
+        if let Some(budget) = need.budget.filter(|budget| cost > *budget) {
             horizon = horizon.max(budget);
-            if let Some((price, plan)) = self.shared_plan(need, &known, budget, &takes, &price) {
+            let is_direct = known.iter().all(|&goal| self.ends[goal as usize].first != NONE);
+            let sellers = |thing: u32| self.linked(self.ends[thing as usize].given);
+            let is_alone = |goal: &u32| sellers(*goal).all(|p| self.gives(p).len() == 1);
+            let is_least = is_direct && (known.len() == 1 || known.iter().all(is_alone));
+            if !is_least
+                && known.len() > 1
+                && let Some((price, plan)) = self.shared_plan(need, &known, budget, &takes, &price)
+            {
                 cost = price;
                 order = plan;
-            } else if known.len() > 2 && known.iter().any(|g| best[g].0 == 0) {
+            } else if !is_least && known.len() > 2 && known.iter().any(|g| best[g].0 == 0) {
                 let (free, paid): (Vec<_>, Vec<_>) = known.iter().copied().partition(|g| best[g].0 == 0);
                 if paid.len() > 1
                     && let Some((total, plan)) = self.shared_plan(need, &paid, budget, &takes, &price)
@@ -474,6 +571,16 @@ impl Market {
                             order.push(p);
                         }
                     }
+                }
+            }
+            if cost > budget && !is_least {
+                let (found, is_sure) = self.fit(need, &known, budget, &takes, &price);
+                if found.is_some() || !is_sure {
+                    horizon = u64::MAX;
+                }
+                if let Some((total, plan)) = found {
+                    cost = total;
+                    order = plan;
                 }
             }
         }
@@ -662,6 +769,61 @@ impl Market {
             })
             .chain(direct.map(|(price, product)| (price, vec![product])))
             .min()
+    }
+
+    fn fit(
+        &self,
+        need: &Statement,
+        goals: &[u32],
+        budget: u64,
+        takes: impl Fn(u32) -> bool,
+        charge: impl Fn(u32) -> u64,
+    ) -> (Option<(u64, Vec<u32>)>, bool) {
+        let held: HashSet<_> = need.has.iter().filter_map(|thing| self.find(thing)).collect();
+        let mut queue: BinaryHeap<_> = goals.iter().map(|&goal| Reverse((0, goal))).collect();
+        let (mut places, mut usable) = (Vec::new(), Vec::new());
+        while let Some(Reverse((spent, thing))) = queue.pop() {
+            if held.contains(&thing) || places.contains(&thing) {
+                continue;
+            }
+            if places.len() == u128::BITS as usize {
+                return (None, false);
+            }
+            places.push(thing);
+            for product in self.linked(self.ends[thing as usize].given) {
+                let cost = charge(product);
+                let total = cost.saturating_add(spent);
+                if total <= budget && self.fits(product, need) && takes(product) {
+                    usable.push((cost, product));
+                    queue.extend(self.links.slice(self.takes(product)).iter().map(|link| Reverse((total, link.thing))));
+                }
+            }
+        }
+        let mask = |things: &mut dyn Iterator<Item = u32>| {
+            things
+                .filter_map(|thing| places.iter().position(|place| *place == thing))
+                .fold(0, |all, at| all | 1u128 << at)
+        };
+        let links = |range| self.links.slice(range).iter().map(|link| link.thing);
+        let offer = |(cost, product)| {
+            let (takes, gives) = (mask(&mut links(self.takes(product))), mask(&mut links(self.gives(product))));
+            Offer { cost, product, takes, gives }
+        };
+        let mut offers: Vec<_> = usable.into_iter().map(offer).collect();
+        offers.sort_unstable_by_key(|o| (o.takes, o.gives, o.cost, o.product));
+        offers.dedup_by_key(|o| (o.takes, o.gives));
+        offers.sort_unstable_by_key(|o| (o.cost, o.product));
+        let mut fit = Fit {
+            offers,
+            floor: vec![[u64::MAX; 2]; places.len()],
+            looks: LOOKS,
+            chosen: Vec::new(),
+            under: budget.saturating_add(1),
+            found: None,
+        };
+        fit.set_floor();
+        fit.step(mask(&mut goals.iter().copied()), 0, 0);
+        (fit.found, fit.looks > 0)
     }
 
     fn direct(

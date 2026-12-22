@@ -49,13 +49,15 @@ pub struct Document {
 enum Prior {
     New,
     Met(u64),
+    TooDear(u64),
     Unmet(usize),
 }
 
 pub(crate) struct Impact {
     number: u32,
+    pub is_new: bool,
     pub met: [Option<u64>; 2],
-    pub too_dear: Option<u64>,
+    pub too_dear: [Option<u64>; 2],
     pub lacks: [usize; 2],
 }
 
@@ -63,7 +65,7 @@ pub struct Changed {
     pub need: String,
     pub budget: Option<u64>,
     pub met: [Option<u64>; 2],
-    pub too_dear: Option<u64>,
+    pub too_dear: [Option<u64>; 2],
     pub lacks: [usize; 2],
 }
 
@@ -236,6 +238,8 @@ impl Document {
                         Prior::New
                     } else if self.demand.is_solved(need) {
                         Prior::Met(self.plan_cost(need))
+                    } else if self.demand.is_too_dear(need) {
+                        Prior::TooDear(self.plan_cost(need))
                     } else {
                         Prior::Unmet(self.demand.lacking(need).len())
                     };
@@ -347,19 +351,25 @@ impl Document {
 
     pub(crate) fn impacts(&self) -> impl Iterator<Item = Impact> {
         self.before.iter().filter_map(|&(index, before)| {
-            let old_cost = if let Prior::Met(cost) = before { Some(cost) } else { None };
-            let old_count = if let Prior::Unmet(count) = before { count } else { 0 };
-            let met = [old_cost, self.demand.is_solved(index).then(|| self.plan_cost(index))];
-            let lacks = [old_count, self.demand.lacking(index).len()];
-            if met[0] == met[1] && lacks[0] == lacks[1] && !matches!(before, Prior::New) {
+            let (mut met, mut too_dear, mut lacks) = ([None; 2], [None; 2], [0; 2]);
+            match before {
+                Prior::New => {}
+                Prior::Met(cost) => met[0] = Some(cost),
+                Prior::TooDear(cost) => too_dear[0] = Some(cost),
+                Prior::Unmet(count) => lacks[0] = count,
+            }
+            met[1] = self.demand.is_solved(index).then(|| self.plan_cost(index));
+            too_dear[1] = self.demand.is_too_dear(index).then(|| self.plan_cost(index));
+            lacks[1] = self.demand.lacking(index).len();
+            let is_new = matches!(before, Prior::New);
+            if met[0] == met[1] && too_dear[0] == too_dear[1] && lacks[0] == lacks[1] && !is_new {
                 return None;
             }
             let number = self.demand.number(index);
             if self.retracted[number as usize] != 0 {
                 return None;
             }
-            let too_dear = self.demand.is_too_dear(index).then(|| self.plan_cost(index));
-            Some(Impact { number, met, too_dear, lacks })
+            Some(Impact { number, is_new, met, too_dear, lacks })
         })
     }
 
