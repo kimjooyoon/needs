@@ -225,15 +225,16 @@ impl Document {
     }
 
     #[cfg(test)]
-    pub fn opened(&self) -> (Option<usize>, Vec<usize>, Vec<usize>, std::time::Duration) {
+    pub fn opened(&self) -> (Option<usize>, Vec<usize>, Vec<usize>, [std::time::Duration; 2]) {
         let changed = self.demand.changed();
-        let start = std::time::Instant::now();
         let reach = (!changed.is_empty()).then(|| self.market.reach_of(&changed));
         let cost = |product| self.market.cost(product);
+        let start = std::time::Instant::now();
         let open = self.demand.open(reach.as_ref(), cost);
-        let time = start.elapsed();
-        let (candidates, scanned) = self.demand.open_by_scan(reach.as_ref(), cost);
-        (candidates, open, scanned, time)
+        let indexed = start.elapsed();
+        let scanned = self.demand.open_by_scan(reach.as_ref(), cost);
+        let times = [indexed, start.elapsed() - indexed];
+        (reach.and_then(|reach| self.demand.candidate_count(&reach)), open, scanned, times)
     }
 
     #[cfg(test)]

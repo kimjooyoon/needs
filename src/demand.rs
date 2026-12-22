@@ -367,11 +367,13 @@ impl Demand {
     }
 
     #[cfg(test)]
-    pub fn open_by_scan(&self, reach: Option<&Reach>, cost: impl Fn(u32) -> u64) -> (Option<usize>, Vec<usize>) {
-        (
-            reach.and_then(|reach| self.candidates(reach)).map(|found| found.len()),
-            self.open_among(reach, cost, |_| None),
-        )
+    pub fn open_by_scan(&self, reach: Option<&Reach>, cost: impl Fn(u32) -> u64) -> Vec<usize> {
+        self.open_among(reach, cost, |_| None)
+    }
+
+    #[cfg(test)]
+    pub fn candidate_count(&self, reach: &Reach) -> Option<usize> {
+        self.candidates(reach).map(|found| found.len())
     }
 
     #[cfg(test)]
