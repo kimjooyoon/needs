@@ -375,7 +375,7 @@ fn only_what_a_change_concerns_is_planned_again() {
         for i in 0..60 {
             let mut some =
                 |most| (0..dice.roll(most)).map(|_| format!("t{}", dice.roll(things))).collect::<Vec<_>>().join(" ");
-            let (two, one) = (some(3), some(2));
+            let (two, one) = (some(3), some(4));
             let line = match dice.roll(10) {
                 0..4 => {
                     products.push(format!("n{i}"));
@@ -452,7 +452,7 @@ fn a_diff_is_the_difference_of_two_documents() {
         std::fs::write(&path, &text).unwrap();
         let mut store = lines::Store::with_keys(path.to_str().unwrap(), "none".into());
         let document: Document = store.suppose("diff", &more).unwrap();
-        let mut said: Vec<_> = document.changed().into_iter().map(|c| (c.need, c.met, c.too_dear)).collect();
+        let mut said: Vec<_> = document.changed().into_iter().map(|c| (c.need, c.met, c.too_dear, c.lacks)).collect();
         said.sort();
 
         let plan = |text: &str, need: &str| {
@@ -472,12 +472,14 @@ fn a_diff_is_the_difference_of_two_documents() {
                 Some(Err(lacking)) => lacking.iter().collect::<std::collections::BTreeSet<_>>().len(),
                 _ => 0,
             };
-            let both = [cost(&before, true), cost(&after, true)];
-            if both[0] != both[1] || lacks(&before) != lacks(&after) || before.is_none() && after.is_some() {
+            let both = [&before, &after].map(|plan| cost(plan, true));
+            let dear = [&before, &after].map(|plan| cost(plan, false));
+            let lack = [&before, &after].map(lacks);
+            if both[0] != both[1] || dear[0] != dear[1] || lack[0] != lack[1] || before.is_none() && after.is_some() {
                 met += usize::from(both[0].is_none() && both[1].is_some());
                 lost += usize::from(both[0].is_some() && both[1].is_none());
                 moved += usize::from(both[0].is_some() && both[1].is_some());
-                wanted.push((need, both, cost(&after, false)));
+                wanted.push((need, both, dear, lack));
             }
         }
         wanted.sort();
@@ -558,7 +560,7 @@ retract old by joe
         (
             "diff",
             "retract a by ann\nproduct d by dan gives x cost=6",
-            "dearer (count 1, first [(need four, now 6, was 5)]), loses (count 1, first [(cost 8, need one)]), saves -1, too_dear (count 1, first [(budget 8, cost 9, need one)])",
+            "dearer (count 1, first [(need four, now 6, was 5)]), loses (count 1, first [(cost 8, need one)]), saves -1, too_dear (count 2, first [budget cost need was: 8 9 one -; 7 9 two 8])",
         ),
         ("diff", "product f by dan gives y cost=9", "nothing changes for the needs"),
         ("order", "one", "# one of joe: 2 products, cost 8\noffer one.a joe 5 ann\noffer one.b joe 3 bob"),
@@ -1071,4 +1073,206 @@ fn paid_renderer_only_receives_selected_external_products() {
     assert_eq!(seen, ["paid ann 3 cy"]);
     assert_eq!(actual.lines, expected.lines);
     assert_eq!(actual.stable_from, expected.stable_from);
+}
+
+fn cheapest(products: &[Product], has: &[String], wants: &[String]) -> Option<u64> {
+    let bits = |things: &[String]| things.iter().fold(0u32, |all, thing| all | 1 << thing[1..].parse::<u32>().unwrap());
+    let rows: Vec<_> = products.iter().map(|p| (bits(&p.takes), bits(&p.gives), p.cost)).collect();
+    let (has, wants) = (bits(has), bits(wants));
+    let price = |set: &u32| (0..rows.len()).filter(|i| set >> i & 1 != 0).map(|i| rows[i].2).sum();
+    let works = |set: &u32| {
+        let mut owned = has;
+        for _ in 0..rows.len() {
+            for (i, (takes, gives, _)) in rows.iter().enumerate() {
+                if set >> i & 1 != 0 && takes & !owned == 0 {
+                    owned |= gives;
+                }
+            }
+        }
+        wants & !owned == 0
+    };
+    (0..1u32 << rows.len()).filter(works).map(|set| price(&set)).min()
+}
+
+#[test]
+fn whatever_fits_the_budget_is_found() {
+    let [dear] = rounds(8_000, |_, dice| {
+        let mut text = random_market(dice);
+        for i in 0..dice.roll(6) {
+            let (takes, gives, cost) = (things(dice, 1).join(" "), things(dice, 3).join(" "), 1 + dice.roll(6));
+            text += &format!("product q{i} by x takes {takes} gives t{} {gives} cost={cost}\n", dice.roll(7));
+        }
+        let document = parse(&text).unwrap();
+        let (products, has, wants) = (products(&document), things(dice, 1), things(dice, 5));
+        let Some(least) = cheapest(&products, &has, &wants) else { return [0] };
+        let plan = |budget| {
+            let need = Statement {
+                has: has.iter().map(String::as_str).collect(),
+                wants: wants.iter().map(String::as_str).collect(),
+                budget,
+                ..Statement::default()
+            };
+            document.plan(&need).unwrap().cost
+        };
+        let found = plan(Some(least));
+        assert_eq!(found, least, "{products:?} {has:?} {wants:?}");
+        assert!(least == 0 || plan(Some(least - 1)) >= plan(None).max(least));
+        [u64::from(plan(None) > least)]
+    });
+    assert!(dear > 100, "{dear}");
+}
+
+#[test]
+fn shared_steps_and_bundles_fit_the_budget_in_gaps_and_diff() {
+    let single = |things: &str| {
+        let one = |t: char| format!("product one{t} by bob gives {t} cost=4\n");
+        things.chars().map(one).collect::<String>()
+    };
+    let core = "product core by dan gives core cost=4\n";
+    let pair = "product x by cy takes core gives a cost=1\nproduct y by jay takes core gives b cost=1\n";
+    let cases = [
+        ("ab", "a b", format!("{core}{pair}"), 6),
+        ("ab", "a b", "product both by cy gives a b cost=6\n".into(), 6),
+        ("abc", "a b c", format!("{core}{pair}"), 10),
+        ("abc", "a b c", "product both by cy gives a b cost=6\n".into(), 10),
+        ("abcd", "a b c d", "product ab by cy gives a b cost=6\nproduct cd by cy gives c d cost=6\n".into(), 12),
+        (
+            "ab",
+            "a b",
+            format!("product raw by eve gives raw cost=1\n{}{pair}", core.replace("gives", "takes raw gives")),
+            7,
+        ),
+        ("ab", "a b", format!("{core}product both by cy takes core gives a b cost=2\n"), 6),
+        (
+            "",
+            "a b c d",
+            "product ab by cy gives a b cost=6\nproduct cd by cy gives c d cost=6\nproduct ac by cy gives a c cost=5\nproduct bx by cy gives b x cost=5\nproduct dy by cy gives d y cost=5\n".into(),
+            12,
+        ),
+        ("abc", "a b c", "product both by cy gives a b cost=6\nproduct more by cy gives a b cost=7\n".into(), 10),
+        ("ab", "z", format!("{core}{pair}product z by cy takes a b gives z cost=1\n"), 7),
+    ];
+    let path = std::env::temp_dir().join(format!("needs-fits-{}", std::process::id()));
+    let path = path.to_str().unwrap();
+    for (singles, wants, more, cost) in cases {
+        for budget in [cost - 1, cost] {
+            let need = format!("need n by ann wants {wants} cost<={budget}\n");
+            let base = single(singles) + &need;
+            for text in [format!("{base}{more}"), format!("{more}{base}")] {
+                std::fs::write(path, text).unwrap();
+                let said = ask(&mut Store::with_keys(path, "none".into()), "gaps", "").unwrap();
+                assert_eq!(said.contains("too_dear_count 0"), budget == cost, "{more}{budget} {said}");
+            }
+            std::fs::write(path, &base).unwrap();
+            let said = ask(&mut Store::with_keys(path, "none".into()), "diff", &more).unwrap();
+            assert_eq!(said.contains("meets"), budget == cost, "{more}{budget} {said}");
+        }
+    }
+    std::fs::remove_file(path).unwrap();
+}
+
+#[test]
+fn a_diff_tells_what_moves_beyond_the_budget() {
+    let path = std::env::temp_dir().join(format!("needs-beyond-{}", std::process::id()));
+    let path = path.to_str().unwrap();
+    let need = "need n by ann wants a b cost<=5\nproduct free by bob gives b\n";
+    let [ten, six] = [("p", 10), ("q", 6)].map(|(p, cost)| format!("product {p} by bob gives a cost={cost}\n"));
+    let both = "retract p by bob\nretract free by bob\n";
+    for (before, change, wanted) in [
+        ("", &*ten, "too_dear (count 1, first [(budget 5, cost 10, need n)])"),
+        (&ten, &six, "too_dear (count 1, first [(budget 5, cost 6, need n, was 10)])"),
+        (&(ten.clone() + &six), "retract q by bob", "too_dear (count 1, first [(budget 5, cost 10, need n, was 6)])"),
+        (&ten, "retract p by bob", "farther (count 1, first [(cost 10, lacks 1, need n)])"),
+        (&ten, both, "farther (count 1, first [(cost 10, lacks 2, need n)])"),
+        ("", "retract free by bob", "farther (count 1, first [(lacks 2, need n)])"),
+        ("", "need m by ann wants a", "nothing changes for the needs"),
+        (&ten, "product q by bob gives a cost=10", "nothing changes for the needs"),
+        (&ten, "retract p by bob\nproduct q by bob gives a cost=10", "nothing changes for the needs"),
+    ] {
+        std::fs::write(path, format!("{need}{before}")).unwrap();
+        let said = ask(&mut Store::with_keys(path, "none".into()), "diff", change).unwrap();
+        assert_eq!(said, wanted, "{before}{change}");
+    }
+    std::fs::remove_file(path).unwrap();
+}
+
+#[test]
+fn the_search_for_a_budget_takes_the_cheapest_and_ends() {
+    let singles: String = ["a", "b", "c"].map(|t| format!("product one{t} by bob gives {t} cost=4\n")).concat();
+    let pairs =
+        "product ab by cy gives a b cost=6\nproduct bc by cy gives b c cost=5\nproduct ca by cy gives c a cost=7\n";
+    let find = |text: &str| {
+        let document = parse(text).unwrap();
+        document.get("n", |need, _| document.plan(need).unwrap()).unwrap()
+    };
+    for budget in 9..12 {
+        let plan = find(&format!("{singles}{pairs}need n by ann wants a b c cost<={budget}\n"));
+        assert_eq!((plan.cost, plan.steps.concat(), plan.horizon), (9, "bconea".into(), u64::MAX));
+    }
+    let mut dice = Dice(3);
+    let goals = |count: usize| (0..count).map(|i| format!("g{i} ")).collect::<String>();
+    for (count, budget) in [(60, 190), (200, 600)] {
+        let mut text: String = (0..count).map(|i| format!("product o{i} by bob gives g{i} cost=9\n")).collect();
+        for i in 0..600 {
+            let [a, b, c] = [(); 3].map(|()| dice.roll(count as u64));
+            text += &format!("product p{i} by cy gives g{a} g{b} g{c} cost={}\n", 10 + dice.roll(5));
+        }
+        let start = std::time::Instant::now();
+        let need = format!("need n by ann wants {}cost<={budget}\n", goals(count));
+        let plan = find(&format!("{text}{need}"));
+        assert!(plan.cost > budget && plan.horizon == u64::MAX);
+        assert!(start.elapsed().as_secs() < 5);
+        let all = format!("product all by cy gives {}cost={budget}\n", goals(count));
+        assert_eq!(find(&format!("{text}{all}{need}")).cost, budget);
+    }
+}
+
+#[test]
+#[ignore = "a measurement"]
+fn the_time_of_gaps_and_diff() {
+    let mut dice = Dice(11);
+    for (name, kinds, chained, bundled, wanted, budget) in [
+        ("met", 300, 50, 5, 3, 1_000),
+        ("one", 300, 0, 0, 1, 5),
+        ("one.chained", 300, 50, 5, 1, 8),
+        ("many", 300, 0, 0, 3, 40),
+        ("many.bundled", 300, 0, 50, 3, 40),
+        ("many.chained", 300, 50, 5, 3, 50),
+        ("many.tight", 300, 50, 50, 4, 30),
+        ("hard", 40, 30, 100, 10, 45),
+    ] {
+        let mut text = String::new();
+        for i in 0..2_000 {
+            let takes = if dice.roll(100) < chained { format!("takes t{}", dice.roll(kinds)) } else { String::new() };
+            let more = if dice.roll(100) < bundled { format!("t{}", dice.roll(kinds)) } else { String::new() };
+            let gives = dice.roll(kinds);
+            text += &format!("product p{i} by m{i} {takes} gives t{gives} {more} cost={}\n", 5 + dice.roll(60));
+        }
+        for i in 0..5_000 {
+            let wants: Vec<_> = (0..wanted).map(|_| format!("t{}", dice.roll(kinds))).collect();
+            text += &format!("need n{i} by w{i} wants {} cost<={budget}\n", wants.join(" "));
+        }
+        let more = "product new by m gives t7 t8 cost=4";
+        let mut times = [Vec::new(), Vec::new()];
+        for _ in 0..9 {
+            let mut document = parse(&text).unwrap();
+            let mut time = |document: &mut Document, at: usize, question: &str| {
+                let start = std::time::Instant::now();
+                document.prepare(question).unwrap();
+                times[at].push(start.elapsed().as_secs_f64() * 1e3);
+            };
+            time(&mut document, 0, "gaps");
+            let dear = document.gaps(0, 0).too_dear_count;
+            *document.text() = Text::Memory(format!("{text}{more}\n"));
+            document.add(text.len() as u64, more).unwrap();
+            time(&mut document, 1, "diff");
+            if times[1].len() == 9 {
+                println!("answered {name} too dear, met by diff = {dear}, {}", document.changed().len());
+            }
+        }
+        for (question, mut times) in ["gaps", "diff"].into_iter().zip(times) {
+            times.sort_by(f64::total_cmp);
+            println!("measured {name}.{question} {:.2} ms", times[0]);
+        }
+    }
 }

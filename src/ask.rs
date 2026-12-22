@@ -198,10 +198,13 @@ fn diff(document: &Document, _: &str) -> Result<Value, String> {
             [None, None] if 0 < impact.lacks[1] && impact.lacks[1] < impact.lacks[0] => {
                 record("closer", |c| json!({"need":c.need,"lacks":c.lacks[1]}));
             }
+            [None, None] if !impact.is_new && impact.lacks[1] > impact.lacks[0] => {
+                record("farther", |c| json!({"need":c.need,"lacks":c.lacks[1],"cost":c.too_dear[0]}));
+            }
             _ => {}
         }
-        if impact.too_dear.is_some() {
-            record("too_dear", |c| json!({"need":c.need,"cost":c.too_dear,"budget":c.budget}));
+        if impact.too_dear[1].is_some() {
+            record("too_dear", |c| json!({"need":c.need,"was":c.too_dear[0],"cost":c.too_dear[1],"budget":c.budget}));
         }
     }
     if groups.is_empty() {
