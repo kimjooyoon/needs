@@ -87,40 +87,50 @@ fn ask(store: &mut Store<Document>, question: &str, argument: &str) -> Result<St
     Ok(lines.join("\n"))
 }
 
+const PLAN_ROUNDS: u64 = 20_000;
+
+fn plan_round(_: u64, dice: &mut Dice) -> [u64; 1] {
+    let mut solved = 0;
+    let text = random_market(dice);
+    let gone = ["p0", "p3"].map(|gone| (text.contains(&format!("product {gone} ")) && dice.roll(3) == 0, gone));
+    let gone: String =
+        gone.iter().filter(|(gone, _)| *gone).map(|(_, gone)| format!("retract {gone} by x\n")).collect();
+    let document = parse(&(text + &gone)).unwrap();
+    let products = products(&document);
+    let (has, wants) = (things(dice, 2), things(dice, 2));
+    let costs = slow_costs(&products, &has);
+    match plan(&document, &has, &wants) {
+        Err(lacking) => {
+            assert!(!lacking.is_empty());
+            assert!(lacking.iter().all(|thing| !costs.contains_key(thing)), "{products:?} {has:?} {wants:?}");
+        }
+        Ok(plan) => {
+            let (mut owned, mut paid) = (has.clone(), 0);
+            for (i, step) in plan.steps.iter().enumerate() {
+                let product = products.iter().find(|product| product.name == *step).expect("is sold");
+                assert!(!plan.steps[..i].contains(step), "{plan:?}");
+                assert!(product.takes.iter().all(|thing| owned.contains(thing)), "{products:?} {has:?} {plan:?}");
+                owned.extend(product.gives.clone());
+                paid += product.cost;
+            }
+            assert!(wants.iter().all(|thing| owned.contains(thing)), "{products:?} {has:?} {wants:?} {plan:?}");
+            assert_eq!(paid, plan.cost);
+            assert!(plan.cost <= wants.iter().map(|thing| costs[thing]).sum(), "{products:?} {wants:?} {plan:?}");
+            solved += u64::from(!plan.steps.is_empty());
+        }
+    }
+    [solved]
+}
+
+#[test]
+#[ignore]
+fn replay_plan_round() {
+    lines::dice::replay("NEEDS_ROUND", PLAN_ROUNDS, plan_round);
+}
+
 #[test]
 fn plans_work_and_agree_with_a_slow_search() {
-    let [solved] = rounds(20_000, |_, dice| {
-        let mut solved = 0;
-        let text = random_market(dice);
-        let gone = ["p0", "p3"].map(|gone| (text.contains(&format!("product {gone} ")) && dice.roll(3) == 0, gone));
-        let gone: String =
-            gone.iter().filter(|(gone, _)| *gone).map(|(_, gone)| format!("retract {gone} by x\n")).collect();
-        let document = parse(&(text + &gone)).unwrap();
-        let products = products(&document);
-        let (has, wants) = (things(dice, 2), things(dice, 2));
-        let costs = slow_costs(&products, &has);
-        match plan(&document, &has, &wants) {
-            Err(lacking) => {
-                assert!(!lacking.is_empty());
-                assert!(lacking.iter().all(|thing| !costs.contains_key(thing)), "{products:?} {has:?} {wants:?}");
-            }
-            Ok(plan) => {
-                let (mut owned, mut paid) = (has.clone(), 0);
-                for (i, step) in plan.steps.iter().enumerate() {
-                    let product = products.iter().find(|product| product.name == *step).expect("is sold");
-                    assert!(!plan.steps[..i].contains(step), "{plan:?}");
-                    assert!(product.takes.iter().all(|thing| owned.contains(thing)), "{products:?} {has:?} {plan:?}");
-                    owned.extend(product.gives.clone());
-                    paid += product.cost;
-                }
-                assert!(wants.iter().all(|thing| owned.contains(thing)), "{products:?} {has:?} {wants:?} {plan:?}");
-                assert_eq!(paid, plan.cost);
-                assert!(plan.cost <= wants.iter().map(|thing| costs[thing]).sum(), "{products:?} {wants:?} {plan:?}");
-                solved += u64::from(!plan.steps.is_empty());
-            }
-        }
-        [solved]
-    });
+    let [solved] = rounds(PLAN_ROUNDS, plan_round);
     assert!(solved > 1000, "{solved}");
 }
 
