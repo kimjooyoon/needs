@@ -74,6 +74,8 @@ pub struct Plan {
     pub cost: u64,
     pub horizon: u64,
     pub(crate) stable_from: Option<u64>,
+    /// The most that waited at once in the search for the cheapest way: 0 when the first sellers answered without one.
+    pub queued: usize,
     #[cfg(test)]
     pub looks: usize,
 }
@@ -589,9 +591,10 @@ impl Market {
         let goals: Vec<Option<u32>> = wanted.iter().map(|thing| self.find(thing).filter(made)).collect();
         let known: Vec<u32> = goals.iter().flatten().copied().collect();
         let fits = |product| self.fits(product, need) && takes(product);
-        let best = self
-            .direct(&known, &price, &fits, buyer)
-            .unwrap_or_else(|| self.reach(has.iter().filter_map(|thing| self.find(thing)), &known, &price, fits));
+        let mut queued = 0;
+        let best = self.direct(&known, &price, &fits, buyer).unwrap_or_else(|| {
+            self.reach(has.iter().filter_map(|thing| self.find(thing)), &known, &price, fits, &mut queued)
+        });
         let lacking = wanted.iter().zip(&goals).filter(|(_, goal)| goal.is_none_or(|goal| !best.contains_key(&goal)));
         let lacking: Vec<String> = lacking.map(|(thing, _)| thing.to_string()).collect();
         if !lacking.is_empty() {
@@ -659,6 +662,7 @@ impl Market {
             cost,
             horizon,
             stable_from,
+            queued,
             #[cfg(test)]
             looks,
         })
@@ -965,6 +969,7 @@ impl Market {
         goals: &[u32],
         charge: impl Fn(u32) -> u64,
         fits: impl Fn(u32) -> bool,
+        queued: &mut usize,
     ) -> Best {
         let mut best = Best::new();
         let mut found: HashMap<u32, (usize, u64)> = HashMap::new();
@@ -1013,6 +1018,8 @@ impl Market {
         while !open.is_empty()
             && let Some(Reverse((cost, thing, giver, retry))) = queue.pop()
         {
+            // It only grows between two takes, so it is longest just before one.
+            *queued = (*queued).max(queue.len() + 1);
             if best.contains_key(&thing) {
                 continue;
             }

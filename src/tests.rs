@@ -1336,6 +1336,26 @@ fn the_search_for_a_budget_looks_no_further_than_it_must() {
 }
 
 #[test]
+fn the_longest_queue_is_told_with_a_plan() {
+    let queued = |sellers: &str, failing: &[&str]| {
+        let complaints: String = failing.iter().map(|p| format!("complaint c{p} by ann about {p}\n")).collect();
+        let document = parse(&format!("{sellers}need n by ann wants x\n{complaints}")).unwrap();
+        let plan = document.get("n", |need, _| document.plan(need).unwrap()).unwrap();
+        (plan.cost, plan.queued)
+    };
+    let sold = "product a by m gives x cost=2\nproduct b by m gives x cost=3\nproduct c by m gives x cost=4\n";
+    assert_eq!(queued(sold, &[]), (2, 0));
+    // Who takes nothing waits from the start, so all three do.
+    assert_eq!(queued(sold, &["a"]), (3, 3));
+    assert_eq!(queued(sold, &["a", "b"]), (4, 3));
+    let made = "product s by m gives y cost=1\nproduct a by m takes y gives x cost=2\n\
+                product b by m takes y gives x cost=3\nproduct c by m takes y gives x cost=4\n";
+    // Of those who make one thing from y only the two cheapest wait, and the third once both have failed.
+    assert_eq!(queued(made, &["a"]), (4, 2));
+    assert_eq!(queued(made, &["a", "b"]), (5, 2));
+}
+
+#[test]
 fn budget_reputation_and_period_are_shown_and_found_as_fields() {
     let path = std::env::temp_dir().join(format!("needs-fields-{}", std::process::id()));
     let mut text = String::new();

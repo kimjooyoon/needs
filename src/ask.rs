@@ -82,6 +82,8 @@ pub fn offers_at_least(
 pub struct PricedOffers {
     pub lines: Vec<String>,
     pub stable_from: Option<u64>,
+    /// `Plan::queued` of the plan that these offers buy.
+    pub queued: usize,
 }
 
 pub fn priced_offers(
@@ -162,7 +164,7 @@ pub fn priced_offers_with(
         })?);
     }
     let stable_from = plan.stable_from.and_then(|floor| held.cost.checked_add(floor));
-    Ok(PricedOffers { lines, stable_from })
+    Ok(PricedOffers { lines, stable_from, queued: plan.queued })
 }
 
 fn gaps(document: &Document, _: &str) -> Result<Value, String> {
