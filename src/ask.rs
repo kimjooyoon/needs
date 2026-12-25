@@ -214,9 +214,7 @@ fn diff(document: &Document, _: &str) -> Result<Value, String> {
             record("too_dear", |c| json!({"need":c.need,"was":c.too_dear[0],"cost":c.too_dear[1],"budget":c.budget}));
         }
     }
-    if groups.is_empty() {
-        return Ok("nothing changes for the needs".into());
-    }
+
     let mut answer = json!({});
     for (group, (count, first)) in groups {
         answer[group] = json!({"count":count,"first":first});

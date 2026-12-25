@@ -284,7 +284,7 @@ fn nobody_speaks_for_another() {
     assert!(eve.add("retract report by ann").is_err());
     assert!(eve.add("retract report by eve").is_err());
     eve.add("product p by eve gives pdf cost=1").unwrap();
-    assert!(TOOL.ask(&mut store, "why", "report").unwrap().contains(r#"text "Every week""#));
+    assert!(TOOL.data(&mut store, "why", "report").unwrap().contains(r#""text":"Every week""#));
     assert!(ask(&mut store, "order", "report").unwrap().contains("offer report.p "));
     std::fs::remove_file(&file).unwrap();
     _ = [ours, theirs].map(|folder| std::fs::remove_dir_all(folder).unwrap());
@@ -566,7 +566,7 @@ retract old by joe
             "retract a by ann\nproduct d by dan gives x cost=6",
             "dearer (count 1, first [(need four, now 6, was 5)]), loses (count 1, first [(cost 8, need one)]), saves -1, too_dear (count 2, first [budget cost need was: 8 9 one -; 7 9 two 8])",
         ),
-        ("diff", "product f by dan gives y cost=9", "nothing changes for the needs"),
+        ("diff", "product f by dan gives y cost=9", "nothing"),
         ("order", "one", "# one of joe: 2 products, cost 8\noffer one.a joe 5 ann\noffer one.b joe 3 bob"),
         ("order", "two", "error: this costs 8, and joe has 7 for it"),
         ("order", "three", "error: nobody makes v, u"),
@@ -1189,9 +1189,9 @@ fn a_diff_tells_what_moves_beyond_the_budget() {
         (&ten, "retract p by bob", "farther (count 1, first [(cost 10, lacks 1, need n)])"),
         (&ten, both, "farther (count 1, first [(cost 10, lacks 2, need n)])"),
         ("", "retract free by bob", "farther (count 1, first [(lacks 2, need n)])"),
-        ("", "need m by ann wants a", "nothing changes for the needs"),
-        (&ten, "product q by bob gives a cost=10", "nothing changes for the needs"),
-        (&ten, "retract p by bob\nproduct q by bob gives a cost=10", "nothing changes for the needs"),
+        ("", "need m by ann wants a", "nothing"),
+        (&ten, "product q by bob gives a cost=10", "nothing"),
+        (&ten, "retract p by bob\nproduct q by bob gives a cost=10", "nothing"),
     ] {
         std::fs::write(path, format!("{need}{before}")).unwrap();
         let said = ask(&mut Store::with_keys(path, "none".into()), "diff", change).unwrap();
