@@ -423,17 +423,18 @@ impl Market {
         }
         for link in self.links.slice(gives as usize..self.links.len()) {
             let thing = &mut self.ends[link.thing as usize];
-            if link.next == NONE {
+            if takes != gives {
+                thing.bound = thing.bound.min(cost);
+                continue;
+            }
+            if thing.first == NONE {
                 thing.first = number;
-            } else if thing.first != NONE {
+            } else {
                 let previous = self.products[thing.first as usize].cost;
                 if cost < previous {
                     thing.bound = thing.bound.min(previous);
                     thing.first = number;
                 }
-            }
-            if takes != gives {
-                thing.first = NONE;
             }
             if product.gives.len() > 1 {
                 thing.bound = thing.bound.min(cost);
@@ -608,10 +609,13 @@ impl Market {
         let mut looks = 0;
         if let Some(budget) = need.budget.filter(|budget| cost > *budget) {
             horizon = horizon.max(budget);
-            let is_direct = known.iter().all(|&goal| self.ends[goal as usize].first != NONE);
-            let sellers = |thing: u32| self.linked(self.ends[thing as usize].given);
-            let is_alone = |goal: &u32| sellers(*goal).all(|p| self.gives(p).len() == 1);
-            let is_least = is_direct && (known.len() == 1 || known.iter().all(is_alone));
+            let is_least = known.iter().all(|&goal| {
+                let end = self.ends[goal as usize];
+                end.first != NONE
+                    && self
+                        .linked(end.given)
+                        .all(|p| self.takes(p).is_empty() && (known.len() == 1 || self.gives(p).len() == 1))
+            });
             if !is_least {
                 let (mut found, left) = self.fit(need, &known, budget, &takes, &price);
                 #[cfg(test)]
@@ -648,7 +652,7 @@ impl Market {
         }
         if known.len() > 1 && order.len() > 1 && cost > 0 && need.budget.is_none_or(|limit| cost <= limit) {
             horizon = horizon.max(cost - 1);
-            if let Some((total, p)) = self.cheaper_bundle(&known, cost, &price, fits) {
+            if let Some((total, p)) = self.cheaper_bundle(&known, has, cost, &price, fits) {
                 cost = total;
                 order.clear();
                 order.push(p);
@@ -671,6 +675,7 @@ impl Market {
     fn cheaper_bundle(
         &self,
         goals: &[u32],
+        has: &[&str],
         limit: u64,
         charge: impl Fn(u32) -> u64,
         fits: impl Fn(u32) -> bool,
@@ -679,19 +684,36 @@ impl Market {
         if u64::from(anchor.bound) >= limit {
             return None;
         }
-        self.linked(anchor.given)
-            .filter_map(|p| {
-                if !self.takes(p).is_empty() || self.gives(p).len() < 2 {
+        let candidates = || {
+            self.linked(anchor.given).filter_map(|p| {
+                if (has.is_empty() && !self.takes(p).is_empty()) || self.gives(p).len() < 2 {
                     return None;
                 }
                 let cost = charge(p);
-                if cost >= limit {
-                    return None;
-                }
-                let gives = self.links.slice(self.gives(p));
-                (goals.iter().all(|g| gives.iter().any(|link| link.thing == *g)) && fits(p)).then_some((cost, p))
+                (cost < limit).then_some((cost, p))
             })
-            .min()
+        };
+        let mut held = None;
+        let mut eligible = |p| {
+            let gives = self.links.slice(self.gives(p));
+            if !goals.iter().all(|g| gives.iter().any(|link| link.thing == *g)) {
+                return false;
+            }
+            let inputs = self.links.slice(self.takes(p));
+            if !inputs.is_empty() {
+                let available =
+                    held.get_or_insert_with(|| has.iter().filter_map(|name| self.find(name)).collect::<HashSet<_>>());
+                if !inputs.iter().all(|link| available.contains(&link.thing)) {
+                    return false;
+                }
+            }
+            fits(p)
+        };
+        let best = candidates().min()?;
+        if eligible(best.1) {
+            return Some(best);
+        }
+        candidates().filter(|&(_, p)| p != best.1 && eligible(p)).min()
     }
 
     fn prune(&self, order: &mut Vec<u32>, goals: &[u32]) {
@@ -747,7 +769,7 @@ impl Market {
         let sellers = |thing: u32| self.linked(self.ends[thing as usize].given);
         let usable = |p: u32| charge(p) <= budget && self.fits(p, need) && takes(p);
         if let [a, b] = goals
-            && [a, b].iter().all(|&&g| self.ends[g as usize].first != NONE)
+            && [a, b].iter().all(|&&g| sellers(g).all(|p| self.takes(p).is_empty()))
         {
             let mut right = sellers(*b).peekable();
             let mut best = None;

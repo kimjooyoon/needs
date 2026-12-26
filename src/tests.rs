@@ -1938,3 +1938,128 @@ fn gap_samples_keep_earlier_windows_and_active_order() {
         }
     }
 }
+
+#[test]
+fn full_cover_uses_only_initial_inputs_and_keeps_eligibility() {
+    let check = |has: &str, goals: &str, inputs: &str, cap, denied: bool, minimum, extra: &str| {
+        let text = format!(
+            "product one by bob gives a cost=4\nproduct two by eve gives b cost=4\n\
+             product both by cy takes {inputs} gives a b cost=6\n{extra}\n\
+             need n by ann has {has} wants {goals} cost<={cap}\n"
+        );
+        let doc = parse(&text).unwrap();
+        doc.get("n", |need, _| {
+            doc.plan_at_least(need, &Known::default(), |p| !denied || p.name != "both", |_, _| None, minimum).unwrap()
+        })
+        .unwrap()
+    };
+    for cap in [6, 7, 8, 40] {
+        for goals in ["a b", "b a"] {
+            for has in ["raw meta", "meta raw", "extra raw meta", "meta raw raw"] {
+                let plan = check(has, goals, "raw meta", cap, false, 0, "");
+                assert_eq!(plan.cost, 6, "{has} {goals} {cap}");
+                assert_eq!(plan.steps, ["both"]);
+            }
+        }
+    }
+    for inputs in ["meta raw", "raw a", "raw b"] {
+        assert_eq!(check("raw", "a b", inputs, 40, false, 0, "").cost, 8);
+    }
+    assert_eq!(check("raw", "a b", "raw", 40, true, 0, "").cost, 8);
+    assert_eq!(check("raw", "a b", "raw", 40, false, 0, "retract both by cy").cost, 8);
+    assert_eq!(check("raw", "a b", "raw", 40, false, 7, "").cost, 7);
+    let tie = "product pair by greg takes raw gives b a cost=6";
+    assert_eq!(check("raw", "a b", "raw", 40, false, 0, tie).steps, ["both"]);
+    assert!(check("raw", "a b", "raw", 5, false, 0, "").cost > 5);
+}
+
+#[test]
+fn held_bundle_diff_append_and_reopen_agree() {
+    let path = std::env::temp_dir().join(format!("needs-held-{}", std::process::id()));
+    let base = "product one by bob gives a cost=4\nproduct two by eve gives b cost=4\n\
+                need n by ann has raw wants a b cost<=8\nneed m by ed has other wants a b cost<=8\n";
+    std::fs::write(&path, base).unwrap();
+    let open = || Store::<Document>::with_keys(path.to_str().unwrap(), "none".into());
+    let mut store = open();
+    let cost = |doc: &Document, name| doc.get(name, |need, _| doc.plan(need).unwrap().cost).unwrap();
+    for (line, before, after) in [("product both by cy takes raw gives a b cost=6", 8, 6), ("retract both by cy", 6, 8)]
+    {
+        let diff = store.suppose("diff", line).unwrap();
+        assert_eq!(diff.changed().len(), 1);
+        assert_eq!(diff.changed()[0].met, [Some(before), Some(after)]);
+        assert_eq!(cost(store.read().unwrap(), "n"), before);
+        store.add(line).unwrap();
+        for doc in [store.read().unwrap(), open().read().unwrap()] {
+            assert_eq!(cost(doc, "n"), after);
+            assert_eq!(cost(doc, "m"), 8);
+        }
+    }
+    std::fs::remove_file(path).unwrap();
+}
+
+#[test]
+fn direct_steps_keep_the_queue_empty_only_below_all_input_prices() {
+    let check = |input, cost, floor, filter, extra| {
+        let doc = parse(&format!(
+            "product p by joe takes raw gives a cost={cost}\nproduct x by cy gives a cost=4\n\
+             product y by bea gives b cost=4\nproduct bundle by jay takes raw gives a b cost=6\n\
+             need n by ann has {input} wants a b cost<=40\n{extra}"
+        ))
+        .unwrap();
+        doc.get("n", |need, _| {
+            doc.plan_at_least(need, &Known::default(), |p| p.name != filter, |_, _| None, floor).unwrap()
+        })
+        .unwrap()
+    };
+    let full = check("raw", 7, 0, "", "");
+    assert_eq!(full.queued, 0);
+    assert_eq!(full.steps, ["bundle"]);
+    let missing = check("other", 7, 0, "", "");
+    assert_eq!(missing.queued, 0);
+    assert_eq!(missing.cost, 8);
+    assert_eq!(check("raw", 7, 0, "bundle", "").cost, 8);
+    for low in [1, 4] {
+        let plan = check("raw", low, 0, "bundle", "");
+        assert!(plan.queued > 0);
+        assert_eq!(plan.cost, low + 4);
+    }
+    assert!(check("raw", 7, 6, "", "").queued > 0);
+    assert!(check("raw", 7, 0, "", "retract x by cy").queued > 0);
+    assert!(check("raw", 7, 0, "x", "").queued > 0);
+}
+
+#[test]
+fn check_the_cheapest_bundle_first_and_retry_only_when_ineligible() {
+    let mut text = String::from("product x by a gives a cost=4\nproduct y by b gives b cost=4\n");
+    for i in 0..128 {
+        text.push_str(&format!("product pair{i} by c takes seed gives a b cost=6\n"));
+    }
+    let plan = |has: &str, denied: &str, extra: &str| {
+        let doc = parse(&format!("{text}{extra}\nneed n by d has {has} wants a b cost<=8\n")).unwrap();
+        let checked = std::cell::Cell::new(0usize);
+        let plan = doc
+            .get("n", |need, _| {
+                doc.plan_with(
+                    need,
+                    &Known::default(),
+                    |p| {
+                        if p.name.starts_with("pair") {
+                            checked.set(checked.get() + 1);
+                        }
+                        p.name != denied
+                    },
+                    |_, _| None,
+                )
+                .unwrap()
+            })
+            .unwrap();
+        (plan.steps, checked.get())
+    };
+    let (steps, checked) = plan("seed", "", "");
+    assert_eq!(steps, ["pair0"]);
+    assert_eq!(checked, 1);
+    assert_eq!(plan("seed", "pair0", "").0, ["pair1"]);
+    assert_eq!(plan("seed", "", "product bad by c takes other gives a b cost=5").0, ["pair0"]);
+    assert_eq!(plan("seed", "", "product partial by c takes seed gives a z cost=5").0, ["pair0"]);
+    assert_eq!(plan("notseed", "", "").1, 0);
+}
