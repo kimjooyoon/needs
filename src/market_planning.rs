@@ -76,6 +76,7 @@ impl Market {
         if order.len() > 1 && order.iter().any(|&p| self.gives(p).len() > 1) {
             let before = order.len();
             self.prune(&mut order, &known);
+            self.reuse_selected(text, need, &mut order, &price);
             if order.len() != before {
                 horizon = u64::MAX;
                 cost = order.iter().copied().map(&price).sum();
@@ -101,6 +102,54 @@ impl Market {
             #[cfg(test)]
             looks,
         })
+    }
+
+    fn reuse_selected(&self, text: &Text, need: &Statement, order: &mut Vec<u32>, price: impl Fn(u32) -> u64) {
+        if order.len() < 2 || !need.unbound() || !order.iter().any(|&p| self.gives(p).len() == 1) {
+            return;
+        }
+        let held: HashSet<_> = need.has.iter().filter_map(|t| self.find(t)).collect();
+        let ready = |p, known: &HashSet<u32>| self.links.slice(self.takes(p)).iter().all(|t| known.contains(&t.thing));
+        let outputs = |p| self.links.slice(self.gives(p)).iter().map(|t| t.thing);
+        let source = |p| self.gives(p).len() > 1 && ready(p, &held);
+        let mut next = Vec::new();
+        let mut covered = HashSet::new();
+        for &p in order.iter().filter(|&&p| source(p)) {
+            next.push(p);
+            covered.extend(outputs(p));
+        }
+        if covered.is_empty() {
+            return;
+        }
+        for &p in order.iter().filter(|&&p| !source(p)) {
+            if self.gives(p).len() == 1 && outputs(p).all(|t| covered.contains(&t)) && price(p) > 0 && ready(p, &held) {
+                continue;
+            }
+            next.push(p);
+        }
+        if next.len() == order.len() {
+            return;
+        }
+        let replay = |steps: &[u32]| {
+            let mut known = held.clone();
+            let mut cost = 0u64;
+            for &p in steps {
+                if !ready(p, &known) {
+                    return None;
+                }
+                known.extend(outputs(p));
+                cost = cost.checked_add(price(p))?;
+            }
+            Some((known, cost))
+        };
+        if let Some((before, old)) = replay(order)
+            && let Some((after, new)) = replay(&next)
+            && new < old
+            && after == before
+            && order.iter().all(|&p| text.line(self.line(p)).is_ok_and(|line| need.exchangeable(&line)))
+        {
+            *order = next;
+        }
     }
 
     fn cheaper_bundle(

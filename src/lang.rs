@@ -39,6 +39,16 @@ pub struct Statement<'a> {
     pub retracted: bool,
 }
 
+impl Statement<'_> {
+    pub(crate) fn unbound(&self) -> bool {
+        self.from.is_empty() && self.about.is_empty() && self.text.is_empty() && self.level == 0
+    }
+
+    pub(crate) fn exchangeable(&self, line: &str) -> bool {
+        matches!(parse_line(line), Ok(Some(p)) if p.kind == "product" && p.unbound() && p.by != self.by && p.cost.unwrap_or(0) > 0)
+    }
+}
+
 pub struct Document {
     pub text: Text,
     starts: Array<u32>,

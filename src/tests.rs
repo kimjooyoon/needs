@@ -8,6 +8,8 @@ mod bundles;
 mod costs;
 #[path = "tests_pricing.rs"]
 mod pricing;
+#[path = "tests_selected.rs"]
+mod selected;
 #[path = "tests_simulations.rs"]
 mod simulations;
 #[path = "tests_statements.rs"]
