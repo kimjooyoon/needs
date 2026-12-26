@@ -295,6 +295,16 @@ impl Demand {
         self.needs[need].offset_words
     }
 
+    pub(super) fn only_run(&self, thing: u32) -> Option<std::ops::Range<usize>> {
+        let index = thing as usize;
+        if index >= self.wanted.len() {
+            return None;
+        }
+        let posting = self.wanted[index];
+        let first = posting.first as usize;
+        (posting.mask == 1 && posting.next == END).then(|| first..self.run_end(first))
+    }
+
     fn run_end(&self, need: usize) -> usize {
         let start = self.needs[need].offset_words;
         if need + 1 == self.len() || self.needs[need + 1].offset_words != start {
@@ -771,4 +781,26 @@ fn shared_plans_survive_partial_replacement_and_compaction() {
     assert_eq!(d.plans.len(), 74);
     assert_eq!(d.plans[d.needs[5].plan as usize], 507);
     assert_eq!(d.plans[d.needs[3].plan as usize], 2);
+}
+
+#[test]
+fn only_one_run_can_limit_gap_samples() {
+    let mut d = Demand::default();
+    for i in 0..2048 {
+        let wants: &[u32] = if i == 0 {
+            &[1, 2][..]
+        } else if i == 3 {
+            &[2]
+        } else if i >= 2044 {
+            &[1, 3]
+        } else {
+            &[0]
+        };
+        d.add(i, "a", &[], wants);
+    }
+    assert_eq!(d.only_run(0), None);
+    assert_eq!(d.only_run(1), None);
+    assert_eq!(d.only_run(2), None);
+    assert_eq!(d.only_run(3), Some(2044..2048));
+    assert_eq!(d.only_run(4), None);
 }

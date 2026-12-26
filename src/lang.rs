@@ -337,25 +337,51 @@ impl Document {
             most.truncate(shown);
         }
         most.sort_unstable_by_key(rank);
-        let places: HashMap<u32, usize> = most.iter().enumerate().map(|(at, (thing, _))| (*thing, at)).collect();
+        let places = (most.len() > 4)
+            .then(|| most.iter().enumerate().map(|(at, (thing, _))| (*thing, at)).collect::<HashMap<_, _>>());
+        let place = |thing: u32| match &places {
+            None => most.iter().position(|&(id, _)| id == thing),
+            Some(index) => index.get(&thing).copied(),
+        };
         let mut missing: Vec<Missing> = most
             .iter()
             .map(|(thing, count)| Missing { thing: self.market.name(*thing), people: *count, needs: Vec::new() })
             .collect();
         let name = |need: usize| self.show(self.demand.number(need), |s, _| s.name.to_string()).unwrap_or_default();
         let mut remaining = if each == 0 { 0 } else { missing.len() };
-        for need in needs() {
-            if remaining == 0 {
-                break;
+        let mut scan = 0..self.demand.len();
+        let narrow = |scan: &mut Range<usize>, missing: &[Missing]| {
+            if scan.len() >= 1024
+                && let Some(i) = missing.iter().position(|m| m.needs.len() < each)
+                && let Some(run) = self.demand.only_run(most[i].0)
+            {
+                scan.start = scan.start.max(run.start);
+                scan.end = run.end;
             }
+        };
+        if remaining == 1 {
+            narrow(&mut scan, &missing);
+        }
+        while remaining != 0
+            && let Some(need) = scan.find(|&i| active(i))
+        {
             let mut sample = None;
-            for thing in self.demand.lacking(need) {
-                if let Some(&at) = places.get(&thing)
+            let mut lacking = self.demand.lacking(need);
+            while let Some(thing) = lacking.next() {
+                if let Some(at) = place(thing)
                     && missing[at].needs.len() < each
                 {
-                    missing[at].needs.push(sample.get_or_insert_with(|| name(need)).clone());
+                    let item = if lacking.len() == 0 {
+                        sample.take().unwrap_or_else(|| name(need))
+                    } else {
+                        sample.get_or_insert_with(|| name(need)).clone()
+                    };
+                    missing[at].needs.push(item);
                     if missing[at].needs.len() == each {
                         remaining -= 1;
+                        if remaining == 1 {
+                            narrow(&mut scan, &missing);
+                        }
                     }
                 }
             }

@@ -1916,3 +1916,25 @@ fn a_plan_found_before_the_search_gives_up_is_kept() {
     let plan = document.get("n", |need, _| document.plan(need).unwrap()).unwrap();
     assert_eq!((plan.cost, plan.looks), (67, 65_536));
 }
+
+#[test]
+fn gap_samples_keep_earlier_windows_and_active_order() {
+    let common: String = (0..2048).map(|i| format!("need n{i} by a{i} wants hot\n")).collect();
+    let tail = "need first by ace wants rare\nneed old by ben wants rare\nneed again by ace wants rare\nneed last by cam wants rare\nretract old by ben\nneed rest by dan wants x y z\n";
+    for early in [false, true] {
+        let head = if early { "need early by eve wants rare\n" } else { "" };
+        let mut doc = parse(&format!("{head}{common}{tail}")).unwrap();
+        doc.prepare("gaps").unwrap();
+        for top in [2, 4, 5] {
+            for each in [0, 2, 10] {
+                let answer = doc.gaps(top, each);
+                assert_eq!((answer.missing_count, answer.missing.len(), answer.too_dear_count), (5, top, 0));
+                let rare = &answer.missing[1];
+                let ordered = ["early", "first", "again", "last"];
+                let expected = &ordered[usize::from(!early)..];
+                assert_eq!((&*rare.thing, rare.people), ("rare", 2 + usize::from(early)));
+                assert_eq!(rare.needs, expected[..expected.len().min(each)]);
+            }
+        }
+    }
+}
