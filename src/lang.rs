@@ -44,8 +44,10 @@ impl Statement<'_> {
         self.from.is_empty() && self.about.is_empty() && self.text.is_empty() && self.level == 0
     }
 
-    pub(crate) fn exchangeable(&self, line: &str) -> bool {
-        matches!(parse_line(line), Ok(Some(p)) if p.kind == "product" && p.unbound() && p.by != self.by && p.cost.unwrap_or(0) > 0)
+    pub(crate) fn exchangeable(&self, line: &str, bound: fn(&str) -> bool) -> bool {
+        matches!(parse_line(line), Ok(Some(p)) if p.kind == "product" && p.unbound()
+            && p.by != self.by && p.cost.unwrap_or(0) > 0
+            && !p.takes.iter().chain(&p.gives).any(|item| bound(item)))
     }
 }
 

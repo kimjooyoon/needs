@@ -6,6 +6,59 @@ const CONVERT: &str = "product convert by cy takes x gives z cost=2\n";
 const SOLO: &str = "product solo by sam gives x cost=3\n";
 
 #[test]
+fn selected_transition_respects_host_bound_conditions() {
+    let doc = parse(&format!("{PAIR}{CONVERT}{SOLO}need n by ann wants y z\n")).unwrap();
+    for minimum in [0, 3] {
+        let plan = |bound: fn(&str) -> bool| {
+            crate::priced_offers_scoped(
+                &doc,
+                "n",
+                (&Held::default(), &Known::default()),
+                |_| true,
+                |_, _| None,
+                (minimum, bound),
+                |p, _, _| p.name.to_string(),
+            )
+            .unwrap()
+            .lines
+        };
+        assert_eq!(plan(|item| item == "x")[1..], ["solo", "convert", "pair"]);
+        assert_eq!(plan(|item| item == "z")[1..], ["solo", "convert", "pair"]);
+        assert_eq!(plan(|item| item == "other")[1..], ["pair", "convert"]);
+    }
+}
+
+#[test]
+fn selected_sources_cannot_supply_a_bound_input_from_a_bundle_alone() {
+    for goals in ["y z", "z y"] {
+        for extra in [SOLO, ""] {
+            for limit in [6, 9] {
+                let doc = parse(&format!("{PAIR}{CONVERT}{extra}need n by ann wants {goals} cost<={limit}\n")).unwrap();
+                let result = crate::priced_offers_scoped(
+                    &doc,
+                    "n",
+                    (&Held::default(), &Known::default()),
+                    |_| true,
+                    |_, _| None,
+                    (0, |item| item == "x"),
+                    |p, _, _| p.name.to_string(),
+                );
+                if extra.is_empty() || limit < 9 {
+                    assert!(result.is_err());
+                } else {
+                    let lines = result.unwrap().lines;
+                    assert_eq!(lines.len(), 4);
+                    assert!(
+                        lines.iter().position(|s| s == "solo").unwrap()
+                            < lines.iter().position(|s| s == "convert").unwrap()
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[test]
 fn selected_sources_cover_intermediates_in_every_listing_and_goal_order() {
     for order in [[0, 1, 2], [0, 2, 1], [1, 0, 2], [1, 2, 0], [2, 0, 1], [2, 1, 0]] {
         for outputs in ["x y", "y x"] {

@@ -43,6 +43,18 @@ impl Document {
         praise: impl Fn(&Statement, i64) -> Option<i64>,
         minimum: u32,
     ) -> Result<Plan, Vec<String>> {
+        self.plan_guarded(need, known, takes, praise, minimum, |_| false)
+    }
+
+    pub(crate) fn plan_guarded(
+        &self,
+        need: &Statement,
+        known: &Known,
+        takes: impl Fn(&Statement) -> bool,
+        praise: impl Fn(&Statement, i64) -> Option<i64>,
+        minimum: u32,
+        bound: fn(&str) -> bool,
+    ) -> Result<Plan, Vec<String>> {
         let is_liked = |product, least| self.score(product, least, &praise) >= least;
         let takes = |product| {
             let look = || {
@@ -52,7 +64,7 @@ impl Document {
             *known.borrow_mut().entry((product, need.liked)).or_insert_with(look)
         };
         if minimum <= 1 {
-            return self.market.plan(&self.text, need, takes);
+            return self.market.plan_priced(&self.text, need, takes, |p| self.market.cost(p), None, bound);
         }
         let buyer = crate::demand::hash(need.by) as u16;
         let price = |p| {
@@ -66,6 +78,6 @@ impl Document {
                 listed
             }
         };
-        self.market.plan_priced(&self.text, need, takes, price, Some(buyer))
+        self.market.plan_priced(&self.text, need, takes, price, Some(buyer), bound)
     }
 }

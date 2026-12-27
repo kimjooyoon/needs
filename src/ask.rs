@@ -107,6 +107,18 @@ pub fn priced_offers_with(
     can: impl Fn(&Statement) -> bool,
     praise: impl Fn(&Statement, i64) -> Option<i64>,
     minimum: u32,
+    paid: impl FnMut(&Statement, &str, u64) -> String,
+) -> Result<PricedOffers, String> {
+    priced_offers_scoped(document, name, (held, known), can, praise, (minimum, |_| false), paid)
+}
+
+pub fn priced_offers_scoped(
+    document: &Document,
+    name: &str,
+    (held, known): (&Held, &Known),
+    can: impl Fn(&Statement) -> bool,
+    praise: impl Fn(&Statement, i64) -> Option<i64>,
+    (minimum, bound): (u32, fn(&str) -> bool),
     mut paid: impl FnMut(&Statement, &str, u64) -> String,
 ) -> Result<PricedOffers, String> {
     let (payer, budget, plan) = get(document, name, "need", |need| {
@@ -121,10 +133,10 @@ pub fn priced_offers_with(
             }
             s.cost.is_none_or(|cost| cost == 0) || s.by == need.by || can(s)
         };
-        let plan = document.plan_at_least(&need, known, takes, &praise, minimum).map_err(|lacking| {
+        let plan = document.plan_guarded(&need, known, takes, &praise, minimum, bound).map_err(|lacking| {
             let anybody = Statement { liked: None, ..need.clone() };
             let mut scores = String::new();
-            let who = if let Ok(plan) = document.plan_at_least(&anybody, known, takes, &praise, minimum) {
+            let who = if let Ok(plan) = document.plan_guarded(&anybody, known, takes, &praise, minimum, bound) {
                 let score = |(step, product): (&String, &u32)| {
                     format!("{step} has {}", document.score(*product, need.liked.unwrap_or(0) as i64, &praise))
                 };

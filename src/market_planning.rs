@@ -6,7 +6,7 @@ use std::collections::{HashMap, HashSet};
 
 impl Market {
     pub fn plan(&self, text: &Text, need: &Statement, takes: impl Fn(u32) -> bool) -> Result<Plan, Vec<String>> {
-        self.plan_priced(text, need, takes, |p| self.cost(p), None)
+        self.plan_priced(text, need, takes, |p| self.cost(p), None, |_| false)
     }
 
     pub(crate) fn plan_priced(
@@ -16,6 +16,7 @@ impl Market {
         takes: impl Fn(u32) -> bool,
         price: impl Fn(u32) -> u64,
         buyer: Option<u16>,
+        bound: fn(&str) -> bool,
     ) -> Result<Plan, Vec<String>> {
         let Statement { has, wants, .. } = need;
         let wanted: Vec<&str> = wants.iter().filter(|thing| !has.contains(thing)).copied().collect();
@@ -73,10 +74,13 @@ impl Market {
                 }
             }
         }
-        if order.len() > 1 && order.iter().any(|&p| self.gives(p).len() > 1) {
+        if order.len() > 1
+            && order.iter().any(|&p| self.gives(p).len() > 1)
+            && !self.bound_inputs(need, &order, bound)?
+        {
             let before = order.len();
             self.prune(&mut order, &known);
-            self.reuse_selected(text, need, &mut order, &price);
+            self.reuse_selected(text, need, &mut order, &price, bound);
             if order.len() != before {
                 horizon = u64::MAX;
                 cost = order.iter().copied().map(&price).sum();
@@ -104,7 +108,39 @@ impl Market {
         })
     }
 
-    fn reuse_selected(&self, text: &Text, need: &Statement, order: &mut Vec<u32>, price: impl Fn(u32) -> u64) {
+    fn bound_inputs(&self, need: &Statement, order: &[u32], bound: fn(&str) -> bool) -> Result<bool, Vec<String>> {
+        let mut guarded = false;
+        let mut singletons = HashSet::new();
+        let mut start = 0;
+        for (i, &p) in order.iter().enumerate() {
+            for link in self.links.slice(self.takes(p)) {
+                let item = String::from_utf8_lossy(self.letters(link.thing));
+                if !bound(&item) {
+                    continue;
+                }
+                guarded = true;
+                for &source in &order[start..i] {
+                    if let [only] = self.links.slice(self.gives(source)) {
+                        singletons.insert(only.thing);
+                    }
+                }
+                start = i;
+                if !singletons.contains(&link.thing) && !need.has.contains(&item.as_ref()) {
+                    return Err(vec![item.into_owned()]);
+                }
+            }
+        }
+        Ok(guarded)
+    }
+
+    fn reuse_selected(
+        &self,
+        text: &Text,
+        need: &Statement,
+        order: &mut Vec<u32>,
+        price: impl Fn(u32) -> u64,
+        bound: fn(&str) -> bool,
+    ) {
         if order.len() < 2 || !need.unbound() || !order.iter().any(|&p| self.gives(p).len() == 1) {
             return;
         }
@@ -146,7 +182,7 @@ impl Market {
             && let Some((after, new)) = replay(&next)
             && new < old
             && after == before
-            && order.iter().all(|&p| text.line(self.line(p)).is_ok_and(|line| need.exchangeable(&line)))
+            && order.iter().all(|&p| text.line(self.line(p)).is_ok_and(|line| need.exchangeable(&line, bound)))
         {
             *order = next;
         }
