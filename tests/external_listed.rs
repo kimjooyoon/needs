@@ -29,6 +29,36 @@ fn preview(doc: &mut Document, rows: &str) -> Value {
     answer(doc, rows)
 }
 
+#[test]
+fn an_unreadable_listing_is_unknown_even_when_free() {
+    for free in [" cost=0", ""] {
+        for i in 0..3 {
+            let mut costs = [" cost=8", " cost=7", " cost=7"];
+            costs[i] = free;
+            let products = [
+                format!("product x by ann gives part{}", costs[0]),
+                format!("product y by bob takes part gives report{}", costs[1]),
+                format!("product z by dan gives part{}", costs[2]),
+            ];
+            let base = format!("{}\n{}\nneed n by ann wants report cost<=15", products[0], products[1]);
+            let update = format!("retract x by ann\n{}", products[2]);
+            let mut doc = settled(&base);
+            append(&mut doc, &update);
+            let Text::Memory(text) = doc.text() else { unreachable!() };
+            let at = text.find(&products[i]).unwrap();
+            let width = products[i].len();
+            text.replace_range(at..at + width, &" ".repeat(width));
+            doc.prepare("diff").unwrap();
+            let response = answer(&doc, &update);
+            assert_eq!(
+                response["external_listed"],
+                json!({"increased":0,"decreased":0,"unchanged":0,"net_saved":0,"first":[],"unknown":1}),
+                "{i} {free} {response}"
+            );
+        }
+    }
+}
+
 fn offers(doc: &Document, name: &str, held: u64, minimum: u32, deny: &str) -> Result<(u64, Vec<String>), String> {
     let mut external = 0;
     let quote = priced_offers_scoped(
