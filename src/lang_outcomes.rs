@@ -3,6 +3,106 @@ use crate::{demand::Outcome, market::MissingIds};
 use std::cmp::Reverse;
 use std::collections::HashMap;
 
+#[derive(Default)]
+pub(crate) struct ExternalListed {
+    pub increased: usize,
+    pub decreased: usize,
+    pub unchanged: usize,
+    pub unknown: usize,
+    pub net_saved: i128,
+    pub first: Vec<(String, u64, u64, u64, u64)>,
+}
+
+#[derive(Clone, Copy)]
+struct Listing {
+    cost: u64,
+    owner: Option<u32>,
+}
+
+struct Price {
+    listed: u64,
+    own: Option<u64>,
+}
+
+struct Preview<'a> {
+    doc: &'a Document,
+    products: HashMap<u32, Option<Listing>>,
+    external: Option<Box<ExternalListed>>,
+}
+
+impl Preview<'_> {
+    fn price(&mut self, products: impl Iterator<Item = u32>, buyer: Option<u32>) -> Price {
+        let mut listed = 0;
+        let mut own = buyer.map(|_| 0);
+        for p in products {
+            let cost = self.doc.market.cost(p);
+            if cost == 0 || (cost != u64::MAX && own.is_none()) {
+                listed += cost;
+                continue;
+            }
+            let sale = *self.products.entry(p).or_insert_with(|| {
+                self.doc.product(p, |s| Listing { cost: s.cost.unwrap_or(0), owner: self.doc.demand.owner_id(s.by) })
+            });
+            let charge = if cost == u64::MAX { sale.map_or(0, |s| s.cost) } else { cost };
+            listed += charge;
+            match sale {
+                None => own = None,
+                Some(s) if s.owner == buyer => own = own.map(|v| v + charge),
+                _ => {}
+            }
+        }
+        Price { listed, own }
+    }
+
+    fn compare(&mut self, need: usize, before: Price, after: Price) {
+        let (Some(a), Some(b)) = (before.own, after.own) else {
+            self.external.get_or_insert_with(Default::default).unknown += 1;
+            return;
+        };
+        let (was, now) = (before.listed, after.listed);
+        if (a == 0 && b == 0) || (was == now && a == b) {
+            return;
+        }
+        let (old, new) = (was - a, now - b);
+        let stats = self.external.get_or_insert_with(Default::default);
+        match new.cmp(&old) {
+            std::cmp::Ordering::Greater => stats.increased += 1,
+            std::cmp::Ordering::Less => stats.decreased += 1,
+            std::cmp::Ordering::Equal => stats.unchanged += 1,
+        }
+        stats.net_saved += i128::from(old) - i128::from(new);
+        if stats.first.len() < crate::ask::SHOWN
+            && let Some(name) = self.doc.show(self.doc.demand.number(need), |s, _| s.name.to_string())
+        {
+            stats.first.push((name, was, now, old, new));
+        }
+    }
+
+    fn prior(&mut self, need: usize, outcome: &Outcome) -> Prior {
+        let demand = &self.doc.demand;
+        if demand.is_unknown(need) {
+            return Prior::New;
+        }
+        if demand.is_too_dear(need) {
+            return Prior::TooDear(self.price(demand.buys(need), None).listed);
+        }
+        if !demand.is_solved(need) {
+            return Prior::Unmet(demand.lacking(need).len());
+        }
+        if let Outcome::Solved(products) = outcome
+            && !demand.buys(need).eq(products.iter().copied())
+        {
+            let buyer = Some(demand.owner(need));
+            let before = self.price(demand.buys(need), buyer);
+            let after = self.price(products.iter().copied(), buyer);
+            let listed = before.listed;
+            self.compare(need, before, after);
+            return Prior::Met(listed);
+        }
+        Prior::Met(self.price(demand.buys(need), None).listed)
+    }
+}
+
 impl Document {
     fn outcomes(&self, needs: &[usize]) -> Vec<Vec<(usize, Outcome, u64)>> {
         if needs.is_empty() {
@@ -77,22 +177,11 @@ impl Document {
         let open = self.demand.open(reach.as_ref(), |product| self.market.cost(product));
         let outcomes = self.outcomes(&open);
         if for_diff {
-            self.before = outcomes
-                .iter()
-                .flatten()
-                .map(|&(need, ..)| {
-                    let prior = if self.demand.is_unknown(need) {
-                        Prior::New
-                    } else if self.demand.is_solved(need) {
-                        Prior::Met(self.plan_cost(need))
-                    } else if self.demand.is_too_dear(need) {
-                        Prior::TooDear(self.plan_cost(need))
-                    } else {
-                        Prior::Unmet(self.demand.lacking(need).len())
-                    };
-                    (need, prior)
-                })
-                .collect();
+            let mut preview = Preview { doc: self, products: HashMap::new(), external: None };
+            let before =
+                outcomes.iter().flatten().map(|(need, outcome, _)| (*need, preview.prior(*need, outcome))).collect();
+            self.external_listed = preview.external;
+            self.before = before;
         }
         if outcomes.iter().any(|batch| !batch.is_empty()) || !changed.is_empty() {
             self.demand.settle(outcomes.into_iter().flatten());

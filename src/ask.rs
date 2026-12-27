@@ -29,7 +29,7 @@ pub const TOOL: Tool<Document> = Tool {
     ],
 };
 
-const SHOWN: usize = 50;
+pub(crate) const SHOWN: usize = 50;
 
 const LACKING: usize = 20;
 
@@ -233,6 +233,17 @@ fn diff(document: &Document, _: &str) -> Result<Value, String> {
     }
     if saved != 0 {
         answer["saves"] = i64::try_from(saved).map_err(|_| "total savings out of range")?.into();
+    }
+    if let Some(listed) = &document.external_listed {
+        let net_saved = i64::try_from(listed.net_saved).map_err(|_| "total external savings out of range")?;
+        let mut external = json!({
+            "increased": listed.increased, "decreased": listed.decreased, "unchanged": listed.unchanged,
+            "net_saved": net_saved, "first": listed.first,
+        });
+        if listed.unknown != 0 {
+            external["unknown"] = listed.unknown.into();
+        }
+        answer["external_listed"] = external;
     }
     Ok(answer)
 }

@@ -62,6 +62,7 @@ pub struct Document {
     market: Market,
     demand: Demand,
     before: Vec<(usize, Prior)>,
+    pub(crate) external_listed: Option<Box<outcomes::ExternalListed>>,
     totals: std::sync::OnceLock<GapTotals>,
 }
 
@@ -261,6 +262,7 @@ impl lines::Document for Document {
             market: Market::default(),
             demand: Demand::default(),
             before: Vec::new(),
+            external_listed: None,
             totals: Default::default(),
         }
     }

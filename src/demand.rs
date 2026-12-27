@@ -295,6 +295,14 @@ impl Demand {
         self.needs.len()
     }
 
+    pub(crate) fn owner(&self, need: usize) -> u32 {
+        self.needs[need].owner()
+    }
+
+    pub(crate) fn owner_id(&self, who: &str) -> Option<u32> {
+        self.owners.get(who)
+    }
+
     pub fn number(&self, need: usize) -> u32 {
         self.needs[need].number
     }
