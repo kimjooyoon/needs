@@ -36,7 +36,7 @@ impl Preview<'_> {
         let mut own = buyer.map(|_| 0);
         for p in products {
             let cost = self.doc.market.cost(p);
-            if cost == 0 || (cost != u64::MAX && own.is_none()) {
+            if cost != u64::MAX && buyer.is_none() {
                 listed += cost;
                 continue;
             }
