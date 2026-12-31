@@ -14,6 +14,7 @@ bytemuck = { version = "1", features = ["derive"] }
 lines = { git = "https://github.com/kimjooyoon/lines" }
 
 [dev-dependencies]
+lines = { git = "https://github.com/kimjooyoon/lines", features = ["archive-fixtures"] }
 libc = "0.2"
 
 [profile.release]

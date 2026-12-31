@@ -17,6 +17,9 @@ fn each_answer_and_each_error_is_one_value() {
         (done.status.success(), said.parse().unwrap_or_else(|_| panic!("{words}: {said}")))
     };
     let (done, help) = call("");
+    assert_eq!(help["ed25519"], "archive_only");
+    assert_eq!(call("key ann"), (false, json!({"error":"pqc_activation_required","authority":[],"retry":false})));
+    assert!(!folder.join("keys").exists() && !folder.join("file").exists());
     assert!(done && help["calls"].is_array() && help["argv"][0] == "needs", "{help}");
     for (words, wanted) in [
         ("add product p by ann gives x cost=5", json!({"added":1})),
