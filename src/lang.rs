@@ -247,6 +247,10 @@ impl Document {
     }
 }
 
+impl lines::records::RecordDocument for Document {
+    const DOMAIN: &'static str = "kimjooyoon/needs";
+}
+
 impl lines::Document for Document {
     const SOURCE: &'static str = env!("SOURCE");
 

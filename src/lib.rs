@@ -12,6 +12,9 @@ pub use ask::{
     priced_offers_with,
 };
 pub use lang::{Document, Statement};
+pub use lines::{Signer, records::Pins};
+
+pub type Records = lines::records::Records<Document>;
 
 pub fn main() -> std::process::ExitCode {
     ask::TOOL.main()
